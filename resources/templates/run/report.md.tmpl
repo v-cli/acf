@@ -1,0 +1,38 @@
+---
+schema: acf.run-report
+schema_version: 1
+source_run_id: "{{run_id}}"
+created_at: "{{created_at}}"
+updated_at: "{{updated_at}}"
+source_revision: "{{source_revision}}"
+task_id: "{{task_id}}"
+title: "{{title}}"
+visibility: project
+exported_at: "{{exported_at}}"
+started_at: null
+finished_at: null
+outcome: "{{outcome}}"
+scope:
+  node_id: "{{node_id}}"
+evidence_refs: []
+---
+
+## Action
+
+{{Describe the action actually attempted, using only information approved for sharing.}}
+
+## Result
+
+{{State the observed outcome and limitations. Missing evidence is not success.}}
+
+## Evidence
+
+{{Reference evidence approved for the same audience; do not expose private paths or secrets.}}
+
+## Observed Changes
+
+{{Describe observed changes, or explicitly state that they are unknown or absent.}}
+
+## Follow-up
+
+{{List unresolved issues without presenting planned work as completed.}}

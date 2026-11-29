@@ -1,0 +1,19 @@
+[package]
+name = "acf-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Local storage and project adapters for ACF"
+
+[dependencies]
+acf-core.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+toml = "0.8"
+dirs = "6"
+rusqlite = { version = "0.32", features = ["bundled"] }
+rustix = { version = "1", features = ["fs", "process"] }

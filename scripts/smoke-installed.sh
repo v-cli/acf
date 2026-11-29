@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Exercise an already installed binary, outside the source tree. jq is used by
+# this test harness only. The product runs with an empty executable search path.
+set -euo pipefail
+bin=$(realpath "${1:?usage: smoke-installed.sh /path/to/acf [/path/to/sample-crate]}")
+sample=${2:-}
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+mkdir "$scratch/project"
+if [[ -n $sample ]]; then
+  cp -- "$sample/Cargo.toml" "$sample/README.md" "$scratch/project/"
+else
+  printf '[package]\nname="sample"\n' > "$scratch/project/Cargo.toml"
+  printf 'Build example.\n' > "$scratch/project/README.md"
+fi
+printf 'original user instructions\r\n' > "$scratch/project/AGENTS.md"
+cp "$scratch/project/AGENTS.md" "$scratch/agents.before"
+cd "$scratch/project"
+export ACF_DATA_HOME="$scratch/data" ACF_CACHE_HOME="$scratch/cache"
+acf() { PATH=/nonexistent "$bin" --json "$@"; }
+apply() { local token; token=$(acf "$@" | jq -er '.data.preview_token'); acf "$@" --apply "$token" --yes | jq -e '.data.applied' >/dev/null; }
+acf capabilities | jq -e '.data.network == false' >/dev/null
+for name in skill fact decision experience procedure task run report; do acf resource "$name" | jq -e '.data.content | length > 0' >/dev/null; done
+acf inspect | jq -e '.data.source_candidates | length >= 2' >/dev/null
+apply node init
+apply node attach --source Cargo.toml --source README.md --rule AGENTS.md
+acf context build --goal build | jq -e '.data.bundle.fragments | any(.source.path == "Cargo.toml")' >/dev/null
+id=$(acf task checkpoint --yes --goal 'check manifest' --source Cargo.toml --next 'review installed artifact' | jq -er '.data.task_id')
+acf index refresh --yes >/dev/null
+rm -rf -- "$ACF_CACHE_HOME"
+printf '\n# fixture change\n' >> Cargo.toml
+acf task resume "$id" | jq -e '.data.needs_review and .data.source_review[0].state == "changed"' >/dev/null
+apply node detach
+cmp "$scratch/agents.before" AGENTS.md
+test -f .acf/node.toml
+printf '%s\n' 'Installed artifact OK: embedded resources, init/attach, context, checkpoint/drift, cache independence, detach.'

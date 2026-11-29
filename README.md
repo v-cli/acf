@@ -1,0 +1,91 @@
+# ACF (Agent Context Forge)
+
+ACF is a local command-line tool for giving a coding agent the project files it needs for a task. You choose which files it may read. ACF returns relevant text with its source paths and fingerprints, and can save a private checkpoint so the next session can tell what changed.
+
+For example, if a task stopped just before a release, the next session can recover the planned next step **and** see whether the release instructions have changed since then. It does not have to trust yesterday's summary.
+
+**Status:** Linux alpha, available from source. ACF works with ordinary directories; it does not require Git, an AI provider, or a background service. The CLI does not execute project code or make network requests. It returns context to the caller; it cannot tell whether a model read or followed it.
+
+## Install from source
+
+From the directory containing this README, use a Rust toolchain with edition 2024 support and a C compiler for bundled SQLite:
+
+```sh
+cargo install --locked --path .
+acf --version
+acf -h
+```
+
+If `acf` is not on your `PATH`, use the `bin` directory printed by Cargo. To explore without installing, run `cargo run --locked -- capabilities --json`. Cargo may need to download dependencies on the first build; once cached, you can build with `--offline`.
+
+## Try it: resume a task after its instructions change
+
+This example needs a shell and `jq` to extract two values from JSON. Run all three blocks in the same shell. The project, private data, and cache stay in a fresh temporary directory.
+
+**1. Choose a source.** `inspect` suggests files without granting access. An *external mount* lets ACF remember your grants without adding anything to the project.
+
+```sh
+demo=$(mktemp -d)
+mkdir "$demo/project"
+export ACF_DATA_HOME="$demo/data" ACF_CACHE_HOME="$demo/cache"
+cd "$demo/project"
+printf '%s\n' 'Release checklist: run the unit tests.' > README.md
+
+acf inspect --json
+preview=$(acf node attach --external --source README.md --json)
+printf '%s\n' "$preview" | jq '.data'
+```
+
+**2. Approve the preview, then request context.** If the project and source shown above are correct, apply the token to the same command. `context build` returns text; `context explain` reports why it was selected without returning the file body.
+
+```sh
+token=$(printf '%s\n' "$preview" | jq -er '.data.preview_token')
+acf node attach --external --source README.md --apply "$token" --yes --json
+acf context build --goal 'Review the release checklist' --json \
+  | jq '.data.bundle.fragments[] | {source, reason, text}'
+```
+
+**3. Save a checkpoint and change the source.** The checkpoint records the next step and the version of `README.md` that informed it. Resuming the task is a read-only operation.
+
+```sh
+task=$(acf task checkpoint --goal 'Prepare a release' --next 'Run the unit tests' \
+  --source README.md --yes --json | jq -er '.data.task_id')
+printf '%s\n' 'Release checklist: run the unit and integration tests.' > README.md
+acf task resume "$task" --json | jq '.data | {needs_review, source_review}'
+```
+
+Expect `needs_review: true` and `state: "changed"` for `README.md`. ACF has not run either test suite or rewritten the checkpoint. When done, leave the demo directory and `unset ACF_DATA_HOME ACF_CACHE_HOME` before working on a real project. You can then discard the temporary directory.
+
+## Use ACF on a project
+
+Run from the project root, or pass `--project /path/to/project`. ACF does not silently select a parent project. To keep a declaration in version control, preview `acf node init`, then repeat it with `--apply <token> --yes` to create `.acf/node.toml`. Next, use `node attach` **without** `--external` to grant access to specific files. An existing, unrecognized `.acf/` is never taken over.
+
+- **Select sources:** `--source` makes a file eligible for retrieval. `--rule` makes it mandatory: ACF reports an error if it cannot read the rule or fit it in the budget. Reattaching replaces the whole grant list. The budget is measured in UTF-8 bytes, not model tokens.
+- **Route by task:** An optional `.acf/routes.toml` can match goal text to sources. For example, a release task can require `docs/release.md`. Both the routing file and its target need explicit grants; a rule cannot grant itself access. For goals in other languages, define project-specific triggers or select a granted file with `context build --path`.
+- **Resume work:** `task resume <id>` checks the checkpoint's sources against the current files. To replace a checkpoint, supply `--task <id> --expected <revision>` and the full state you want to retain. A stale revision is rejected rather than overwriting another session's progress.
+- **Remember or share:** `memory add` saves a private candidate. `memory verify-quote` can check whether a fact's body occurs verbatim in a granted file; it does not verify an interpretation. `memory share-new` creates a separate project Markdown note after review. `run export` shares an approved summary of a run, not its private action text or evidence paths.
+- **Detach:** Preview `node detach`, then apply it to disable the mount. Detaching does not delete project documents or local records.
+
+Use `acf <command> -h` for arguments and `acf capabilities --json` for the operations supported by your binary. An agent can use the same CLI; `acf resource skill` shows the bundled instructions without installing a global hook.
+
+## Where the data lives
+
+| Location | Contents |
+| --- | --- |
+| Project repository | The optional `.acf/node.toml` declaration and Markdown you explicitly share. Existing files such as `AGENTS.md` are left alone. |
+| User data directory | Local mount registrations, private knowledge, task checkpoints, and run records. Each working copy has its own state. |
+| User cache directory | Rebuildable source fingerprints. Clearing the cache does not erase a checkpoint. |
+
+Run `acf paths --json` to see the actual locations. `ACF_DATA_HOME` and `ACF_CACHE_HOME` can override them separately; choose absolute, non-overlapping paths outside the project and the installation directory. Cloning a repository copies its committed Markdown, **not** private task history. Do not pass secrets in command arguments: your shell or process list may retain them.
+
+## Development and limits
+
+```sh
+cargo test --workspace --locked
+# Exercise an installed binary in a disposable project (requires jq):
+scripts/smoke-installed.sh "$(command -v acf)"
+```
+
+This release supports a single project at a time on Linux. It does not listen to conversations, synchronize memory across projects, or provide a full backup and restore workflow. Keep independent backups of important records.
+
+License: [Apache-2.0](LICENSE).

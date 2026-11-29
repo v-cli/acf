@@ -1,0 +1,46 @@
+[package]
+name = "acf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Local project context and task memory for agents"
+include = [
+    "/src/**", "/tests/**", "/scripts/smoke-installed.sh",
+    "/resources/skills/acf/SKILL.md", "/resources/templates/memory/*.md.tmpl",
+    "/resources/templates/task/state.json.tmpl", "/resources/templates/run/record.json.tmpl",
+    "/resources/templates/run/report.md.tmpl", "/README.md", "/LICENSE", "/Cargo.toml", "/Cargo.lock",
+]
+
+[workspace]
+members = ["crates/acf-core", "crates/acf-runtime"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0-alpha.1"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["v-cli"]
+repository = "https://github.com/v-cli/ACF"
+
+[workspace.dependencies]
+acf-core = { path = "crates/acf-core", version = "0.1.0-alpha.1" }
+acf-runtime = { path = "crates/acf-runtime", version = "0.1.0-alpha.1" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+chrono = "0.4"
+uuid = { version = "1", features = ["v4", "serde"] }
+sha2 = "0.10"
+thiserror = "2"
+tempfile = "3"
+
+[dependencies]
+acf-core.workspace = true
+acf-runtime.workspace = true
+clap = { version = "4", features = ["derive"] }
+serde_json.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

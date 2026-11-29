@@ -1,0 +1,489 @@
+//! Thin CLI adapter; the same runtime operations serve people and agent tools.
+use acf_core::{Result, err};
+use acf_runtime::{App, Roots};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use serde_json::{Value, json};
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+    process::ExitCode,
+};
+use uuid::Uuid;
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+const RESOURCES: &[(&str, &str)] = &[
+    ("skill", include_str!("../resources/skills/acf/SKILL.md")),
+    (
+        "fact",
+        include_str!("../resources/templates/memory/fact.md.tmpl"),
+    ),
+    (
+        "decision",
+        include_str!("../resources/templates/memory/decision.md.tmpl"),
+    ),
+    (
+        "experience",
+        include_str!("../resources/templates/memory/experience.md.tmpl"),
+    ),
+    (
+        "procedure",
+        include_str!("../resources/templates/memory/procedure.md.tmpl"),
+    ),
+    (
+        "task",
+        include_str!("../resources/templates/task/state.json.tmpl"),
+    ),
+    (
+        "run",
+        include_str!("../resources/templates/run/record.json.tmpl"),
+    ),
+    (
+        "report",
+        include_str!("../resources/templates/run/report.md.tmpl"),
+    ),
+];
+#[derive(Parser)]
+#[command(
+    version,
+    before_help = " ",
+    about = "ACF (Agent Context Forge) — Build project context and resume agent tasks locally",
+    long_about = "ACF (Agent Context Forge) — Build project context and resume agent tasks locally.\n\nSelect project files an agent may read, build context for a specific goal, and save a private checkpoint. When you resume a task, ACF checks whether its sources have changed. This alpha supports Linux."
+)]
+struct Cli {
+    /// Emit one machine-readable JSON response.
+    #[arg(long, global = true)]
+    json: bool,
+    /// Use this project root without searching parent directories.
+    #[arg(long, global = true, default_value = ".")]
+    project: PathBuf,
+    #[command(subcommand)]
+    command: Command,
+}
+#[derive(Subcommand)]
+enum Command {
+    /// Show the ACF software and protocol versions.
+    Version,
+    /// List the operations supported by this build.
+    Capabilities,
+    /// Show where ACF stores local data and cache files.
+    Paths,
+    /// Show the project declaration, local mount, and source grants.
+    Status,
+    /// Identify project files to consider before granting access.
+    Inspect,
+    /// Check for source changes or refresh cached fingerprints.
+    #[command(subcommand)]
+    Index(Index),
+    /// Read an embedded resource without installing it.
+    Resource { name: String },
+    /// Create a project declaration, attach a local mount, or detach it.
+    #[command(subcommand)]
+    Node(Node),
+    /// Build a context bundle or explain why sources were selected.
+    #[command(subcommand)]
+    Context(Context),
+    /// Save checkpoints and resume tasks against current project sources.
+    #[command(subcommand)]
+    Task(Task),
+    /// Manage private knowledge or create a shared Markdown note.
+    #[command(subcommand)]
+    Memory(Memory),
+    /// Record task outcomes and export reviewed summaries.
+    #[command(subcommand)]
+    Run(Run),
+}
+#[derive(Args)]
+struct Apply {
+    /// Apply only the exact reviewed preview token.
+    #[arg(long, requires = "yes")]
+    apply: Option<String>,
+    #[arg(long, requires = "apply")]
+    yes: bool,
+}
+#[derive(Subcommand)]
+enum Node {
+    /// Preview or create a minimal ACF node declaration.
+    Init(Apply),
+    /// Register this project and replace its list of readable sources.
+    Attach {
+        #[arg(long)]
+        external: bool,
+        /// Exact readable project-relative text path; repeatable. Replaces the grant list.
+        #[arg(long)]
+        source: Vec<String>,
+        /// Always included; failure or insufficient budget blocks the request.
+        #[arg(long)]
+        rule: Vec<String>,
+        #[command(flatten)]
+        write: Apply,
+    },
+    /// Disable the local mount without deleting project files or private records.
+    Detach(Apply),
+}
+#[derive(Args)]
+struct Query {
+    /// Include an explicitly selected verified, current memory quotation.
+    #[arg(long)]
+    memory: Option<Uuid>,
+    /// Include this mount's reviewed checkpoint within the same byte budget.
+    #[arg(long)]
+    task: Option<Uuid>,
+    #[arg(long)]
+    goal: String,
+    #[arg(long = "path")]
+    focus: Vec<String>,
+    #[arg(long, default_value_t = 16384)]
+    budget: usize,
+}
+#[derive(Subcommand)]
+enum Index {
+    /// Compare current sources with cached fingerprints without writing.
+    Status,
+    /// Update fingerprints in the local cache.
+    Refresh {
+        #[arg(long)]
+        yes: bool,
+    },
+}
+#[derive(Subcommand)]
+enum Context {
+    /// Return source text and evidence within the requested byte budget.
+    Build(Query),
+    /// Show selection reasons without returning the source text.
+    Explain(Query),
+}
+#[derive(Subcommand)]
+enum Task {
+    /// Save a new checkpoint or replace one at the expected revision.
+    Checkpoint {
+        #[arg(long, requires = "expected")]
+        task: Option<Uuid>,
+        #[arg(long, requires = "task")]
+        expected: Option<u64>,
+        #[arg(long)]
+        goal: String,
+        #[arg(long)]
+        hypothesis: Vec<String>,
+        #[arg(long)]
+        next: Vec<String>,
+        #[arg(long)]
+        source: Vec<String>,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Read a checkpoint and check its sources for changes.
+    Resume { id: Uuid },
+    /// List task checkpoints for this mount.
+    List,
+}
+#[derive(ValueEnum, Clone)]
+enum Kind {
+    Fact,
+    Decision,
+    Experience,
+    Procedure,
+}
+impl Kind {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Fact => "fact",
+            Self::Decision => "decision",
+            Self::Experience => "experience",
+            Self::Procedure => "procedure",
+        }
+    }
+}
+#[derive(Args)]
+struct Note {
+    #[arg(long, value_enum)]
+    kind: Kind,
+    #[arg(long)]
+    title: String,
+    #[arg(long)]
+    body: String,
+}
+#[derive(Subcommand)]
+enum Memory {
+    /// Find current private knowledge matching a word or phrase.
+    Search {
+        term: String,
+        #[arg(long)]
+        include_candidates: bool,
+    },
+    /// Verify that a fact's exact text appears in a granted source.
+    VerifyQuote {
+        id: Uuid,
+        #[arg(long)]
+        expected: u64,
+        #[arg(long)]
+        source: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Save a private candidate without publishing it.
+    Add {
+        #[command(flatten)]
+        note: Note,
+        #[arg(long)]
+        source: Vec<String>,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Preview or create a new shared Markdown note without copying private records.
+    ShareNew {
+        #[command(flatten)]
+        note: Note,
+        #[arg(long)]
+        keywords: String,
+        #[command(flatten)]
+        write: Apply,
+    },
+    /// Read one private memory and check its evidence.
+    Show { id: Uuid },
+    /// List private memories for this mount.
+    List,
+}
+#[derive(Subcommand)]
+enum Run {
+    /// Export only the reviewed public summary and source revision.
+    Export {
+        id: Uuid,
+        #[arg(long)]
+        keywords: String,
+        #[arg(long)]
+        summary: String,
+        #[command(flatten)]
+        write: Apply,
+    },
+    /// Record a reported action and its outcome for a task.
+    Record {
+        #[arg(long)]
+        task: Uuid,
+        #[arg(long)]
+        action: String,
+        #[arg(long, default_value = "unknown")]
+        outcome: String,
+        #[arg(long)]
+        source: Vec<String>,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Read a run record and check its evidence.
+    Show { id: Uuid },
+    /// List run records for this mount.
+    List,
+}
+fn confirm(yes: bool) -> Result<()> {
+    if yes {
+        Ok(())
+    } else {
+        Err(err("approval_required", "Local persistence requires --yes"))
+    }
+}
+fn capabilities() -> Value {
+    let names = [
+        ("version", "none"),
+        ("capabilities", "none"),
+        ("paths", "none"),
+        ("resource", "none"),
+        ("status", "none"),
+        ("inspect", "none"),
+        ("index status", "none"),
+        ("index refresh", "cache"),
+        ("memory search", "none"),
+        ("memory verify-quote", "local"),
+        ("node init", "project"),
+        ("node attach", "local"),
+        ("node detach", "local"),
+        ("context build", "none"),
+        ("context explain", "none"),
+        ("task checkpoint", "local"),
+        ("task resume", "none"),
+        ("task list", "none"),
+        ("memory add", "local"),
+        ("memory share-new", "project"),
+        ("memory show", "none"),
+        ("memory list", "none"),
+        ("run record", "local"),
+        ("run export", "project"),
+        ("run show", "none"),
+        ("run list", "none"),
+    ];
+    json!({"platform":"linux","commands":names.iter().map(|(name,w)|json!({"name":name,"writeScope":w,"readOnly":*w=="none"})).collect::<Vec<_>>(),"previewApply":["node init","node attach","node detach","memory share-new","run export"],"retrieval":"bounded-direct","storage":"sqlite-delete-journal","host":"explicit-cli-tool-call","injectionReceipts":false,"network":false,"executesProjectCode":false,"resources":RESOURCES.iter().map(|r|r.0).collect::<Vec<_>>()})
+}
+fn dispatch(cli: Cli) -> Result<Value> {
+    match &cli.command {
+        Command::Capabilities => return Ok(capabilities()),
+        Command::Version => return Ok(json!({"version":VERSION,"protocol":"acf/1.0"})),
+        Command::Paths => return Ok(json!(Roots::resolve()?)),
+        Command::Resource { name } => {
+            return RESOURCES
+                .iter()
+                .find(|r| r.0 == name)
+                .map(|r| json!({"name":r.0,"content":r.1}))
+                .ok_or_else(|| err("not_found", "Unknown resource"));
+        }
+        _ => (),
+    }
+    let a = App::open(&cli.project)?;
+    match cli.command {
+        Command::Status => a.status(),
+        Command::Inspect => a.inspect(),
+        Command::Index(Index::Status) => a.index(false),
+        Command::Index(Index::Refresh { yes }) => {
+            confirm(yes)?;
+            a.index(true)
+        }
+        Command::Memory(Memory::Search {
+            term,
+            include_candidates,
+        }) => a.search(&term, include_candidates),
+        Command::Memory(Memory::VerifyQuote {
+            id,
+            expected,
+            source,
+            yes,
+        }) => {
+            confirm(yes)?;
+            a.verify_quote(id, expected, &source)
+        }
+        Command::Node(Node::Init(w)) => a.init(w.apply.as_deref()),
+        Command::Node(Node::Attach {
+            external,
+            source,
+            rule,
+            write,
+        }) => a.attach(external, &source, &rule, write.apply.as_deref()),
+        Command::Node(Node::Detach(w)) => a.detach(w.apply.as_deref()),
+        Command::Context(c) => {
+            let explain = matches!(c, Context::Explain(_));
+            let q = match c {
+                Context::Build(q) | Context::Explain(q) => q,
+            };
+            a.context(&q.goal, &q.focus, q.budget, explain, q.task, q.memory)
+        }
+        Command::Task(Task::Checkpoint {
+            task,
+            expected,
+            goal,
+            hypothesis,
+            next,
+            source,
+            yes,
+        }) => {
+            confirm(yes)?;
+            a.checkpoint(
+                task,
+                expected.unwrap_or_default(),
+                &goal,
+                hypothesis,
+                next,
+                &source,
+            )
+        }
+        Command::Task(Task::Resume { id }) => a.read_record("task", id),
+        Command::Task(Task::List) => a.list("task"),
+        Command::Memory(Memory::Add { note, source, yes }) => {
+            confirm(yes)?;
+            a.note(note.kind.name(), &note.title, &note.body, &source)
+        }
+        Command::Memory(Memory::ShareNew {
+            note,
+            keywords,
+            write,
+        }) => a.share(
+            note.kind.name(),
+            &note.title,
+            &note.body,
+            &keywords,
+            write.apply.as_deref(),
+        ),
+        Command::Memory(Memory::Show { id }) => a.read_record("memory", id),
+        Command::Memory(Memory::List) => a.list("memory"),
+        Command::Run(Run::Export {
+            id,
+            keywords,
+            summary,
+            write,
+        }) => a.export_run(id, &keywords, &summary, write.apply.as_deref()),
+        Command::Run(Run::Record {
+            task,
+            action,
+            outcome,
+            source,
+            yes,
+        }) => {
+            confirm(yes)?;
+            a.run(task, &action, &outcome, &source)
+        }
+        Command::Run(Run::List) => a.list("run"),
+        Command::Run(Run::Show { id }) => a.read_record("run", id),
+        _ => unreachable!(),
+    }
+}
+fn main() -> ExitCode {
+    let machine = std::env::args_os().any(|x| x == "--json");
+    let result = match Cli::try_parse() {
+        Ok(cli) => dispatch(cli),
+        Err(e) if !e.use_stderr() => {
+            if machine {
+                Ok(json!({"text":e.to_string()}))
+            } else {
+                let _ = e.print();
+                return ExitCode::SUCCESS;
+            }
+        }
+        // Clap renders help for a bare command group as a parse error. For a
+        // human this is the help screen; keep missing commands errors in JSON.
+        Err(e)
+            if !machine
+                && e.kind() == clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand =>
+        {
+            return if write!(io::stdout().lock(), "{e}").is_ok() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            };
+        }
+        Err(e) if !machine => {
+            let _ = e.print();
+            return ExitCode::from(2);
+        }
+        Err(_) => Err(err("invalid_arguments", "Invalid arguments; use --help")),
+    };
+    let (code, data, error) = match result {
+        Ok(v) => (0, v, Value::Null),
+        Err(e) => {
+            let c = match e.code {
+                "invalid_input" | "invalid_arguments" | "invalid_name" | "invalid_path" => 2,
+                "revision_conflict" | "mount_conflict" | "node_conflict" | "name_conflict"
+                | "stale_preview" => 3,
+                "approval_required" | "not_granted" | "budget_blocked" | "required_unavailable" => {
+                    4
+                }
+                _ => 1,
+            };
+            (
+                c,
+                Value::Null,
+                json!({"code":e.code,"message":e.message,"retryable":false,"details":{}}),
+            )
+        }
+    };
+    let out = if machine {
+        json!({"tool":"acf","toolVersion":VERSION,"protocolVersion":"acf/1.0","requestId":Uuid::new_v4(),"ok":code==0,"data":data,"error":error,"warnings":[]}).to_string()
+    } else if code == 0 {
+        serde_json::to_string_pretty(&data).unwrap()
+    } else {
+        let _ = writeln!(
+            io::stderr(),
+            "acf: {}: {}",
+            error["code"].as_str().unwrap(),
+            error["message"].as_str().unwrap()
+        );
+        return ExitCode::from(code);
+    };
+    if writeln!(io::stdout().lock(), "{out}").is_err() {
+        return ExitCode::from(1);
+    }
+    ExitCode::from(code)
+}
