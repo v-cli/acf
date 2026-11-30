@@ -46,7 +46,7 @@ const RESOURCES: &[(&str, &str)] = &[
     version,
     before_help = " ",
     about = "ACF (Agent Context Forge) — Build project context and resume agent tasks locally",
-    long_about = "ACF (Agent Context Forge) — Build project context and resume agent tasks locally.\n\nSelect project files an agent may read, build context for a specific goal, and save a private checkpoint. When you resume a task, ACF checks whether its sources have changed. This alpha supports Linux."
+    long_about = "ACF (Agent Context Forge) — Build project context and resume agent tasks locally.\n\nSelect project files an agent may read, build context for a specific goal, and save a private checkpoint. When you resume a task, ACF checks whether its sources have changed. This alpha supports Linux and Windows."
 )]
 struct Cli {
     /// Emit one machine-readable JSON response.
@@ -308,7 +308,7 @@ fn capabilities() -> Value {
         ("run show", "none"),
         ("run list", "none"),
     ];
-    json!({"platform":"linux","commands":names.iter().map(|(name,w)|json!({"name":name,"writeScope":w,"readOnly":*w=="none"})).collect::<Vec<_>>(),"previewApply":["node init","node attach","node detach","memory share-new","run export"],"retrieval":"bounded-direct","storage":"sqlite-delete-journal","host":"explicit-cli-tool-call","injectionReceipts":false,"network":false,"executesProjectCode":false,"resources":RESOURCES.iter().map(|r|r.0).collect::<Vec<_>>()})
+    json!({"platform":std::env::consts::OS,"commands":names.iter().map(|(name,w)|json!({"name":name,"writeScope":w,"readOnly":*w=="none"})).collect::<Vec<_>>(),"previewApply":["node init","node attach","node detach","memory share-new","run export"],"retrieval":"bounded-direct","storage":"sqlite-delete-journal","host":"explicit-cli-tool-call","injectionReceipts":false,"network":false,"executesProjectCode":false,"resources":RESOURCES.iter().map(|r|r.0).collect::<Vec<_>>()})
 }
 fn dispatch(cli: Cli) -> Result<Value> {
     match &cli.command {

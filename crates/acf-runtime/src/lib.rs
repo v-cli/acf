@@ -1,20 +1,21 @@
-//! Single-node use cases. Linux filesystem operations; no host or repository code execution.
-#[cfg(not(target_os = "linux"))]
-compile_error!("ACF currently implements and validates its filesystem boundary on Linux only");
+//! Single-node use cases. No host or repository code execution.
+#[cfg(not(any(target_os = "linux", windows)))]
+compile_error!("ACF supports Linux and Windows");
 mod export;
 mod index;
 mod memory;
 mod project;
 mod routes;
 mod storage;
+#[cfg(windows)]
+mod winfs;
 use acf_core::{Evidence, Input, Memory, Result, RunRecord, Scope, TaskState, err, hash, plan};
 use chrono::{SecondsFormat, Utc};
 use project::Project;
-use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::path::Path;
-use storage::Mount;
 pub use storage::Roots;
+use storage::{Connection, Mount};
 use uuid::Uuid;
 fn time() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
@@ -94,7 +95,7 @@ impl App {
         }
         Ok(c)
     }
-    fn lookup(&self, c: Option<&Connection>) -> Result<Option<Mount>> {
+    fn lookup(&self, c: Option<&rusqlite::Connection>) -> Result<Option<Mount>> {
         match c {
             Some(db) => storage::mount(db, &self.p),
             None => Ok(None),
@@ -141,7 +142,7 @@ impl App {
     pub fn status(&self) -> Result<Value> {
         let n = self.p.node()?;
         let r = self.registry(false)?;
-        let m = self.lookup(r.as_ref())?;
+        let m = self.lookup(r.as_deref())?;
         if m.as_ref().is_some_and(|m| m.active) {
             self.active(false)?;
         }
@@ -152,7 +153,7 @@ impl App {
             return Err(err("node_conflict", "Existing .acf is never overwritten"));
         }
         let reg = self.registry(apply.is_some())?;
-        if self.lookup(reg.as_ref())?.is_some() {
+        if self.lookup(reg.as_deref())?.is_some() {
             return Err(err(
                 "mount_conflict",
                 "Registered path already has a local identity",
@@ -199,7 +200,7 @@ impl App {
             )
         };
         let r = self.registry(false)?;
-        let prior = self.lookup(r.as_ref())?;
+        let prior = self.lookup(r.as_deref())?;
         let details = prepare(&prior)?;
         if let Some(pre) = self.guard("node.attach", &details, apply)? {
             return Ok(pre);

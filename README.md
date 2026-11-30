@@ -4,7 +4,7 @@ ACF is a local command-line tool for giving a coding agent the project files it 
 
 For example, if a task stopped just before a release, the next session can recover the planned next step **and** see whether the release instructions have changed since then. It does not have to trust yesterday's summary.
 
-**Status:** Linux alpha, available from source. ACF works with ordinary directories; it does not require Git, an AI provider, or a background service. The CLI does not execute project code or make network requests. It returns context to the caller; it cannot tell whether a model read or followed it.
+**Status:** Linux and native Windows alpha, available from source. ACF works with ordinary directories; it does not require Git, an AI provider, or a background service. The CLI does not execute project code or make network requests. It returns context to the caller; it cannot tell whether a model read or followed it.
 
 ## Install from source
 
@@ -16,11 +16,13 @@ acf --version
 acf -h
 ```
 
+On Windows, use the Rust MSVC toolchain and install Visual Studio Build Tools with **Desktop development with C++** and a Windows SDK. Run the same commands in PowerShell (no WSL required); Cargo installs `acf.exe`.
+
 If `acf` is not on your `PATH`, use the `bin` directory printed by Cargo. To explore without installing, run `cargo run --locked -- capabilities --json`. Cargo may need to download dependencies on the first build; once cached, you can build with `--offline`.
 
 ## Try it: resume a task after its instructions change
 
-This example needs a shell and `jq` to extract two values from JSON. Run all three blocks in the same shell. The project, private data, and cache stay in a fresh temporary directory.
+On Linux this example uses a shell and `jq` to extract values from JSON. Run all three blocks in the same shell. For PowerShell, use the equivalent example below. The project, private data, and cache stay in a fresh temporary directory.
 
 **1. Choose a source.** `inspect` suggests files without granting access. An *external mount* lets ACF remember your grants without adding anything to the project.
 
@@ -56,6 +58,33 @@ acf task resume "$task" --json | jq '.data | {needs_review, source_review}'
 
 Expect `needs_review: true` and `state: "changed"` for `README.md`. ACF has not run either test suite or rewritten the checkpoint. When done, leave the demo directory and `unset ACF_DATA_HOME ACF_CACHE_HOME` before working on a real project. You can then discard the temporary directory.
 
+<details>
+<summary>Run the same demo in PowerShell</summary>
+
+```powershell
+$demo = Join-Path $env:TEMP ('acf-demo-' + [guid]::NewGuid())
+$project = Join-Path $demo 'project'
+New-Item -ItemType Directory -Path $project | Out-Null
+$env:ACF_DATA_HOME = Join-Path $demo 'data'
+$env:ACF_CACHE_HOME = Join-Path $demo 'cache'
+Set-Content -LiteralPath (Join-Path $project 'README.md') -Encoding ascii 'Release checklist: run the unit tests.'
+
+acf --project $project inspect --json
+$preview = acf --project $project node attach --external --source README.md --json | ConvertFrom-Json
+$preview.data | ConvertTo-Json -Depth 8
+# Continue only after reviewing the preview above.
+acf --project $project node attach --external --source README.md --apply $preview.data.preview_token --yes --json
+acf --project $project context build --goal 'Review the release checklist' --json
+
+$checkpoint = acf --project $project task checkpoint --goal 'Prepare a release' --next 'Run the unit tests' --source README.md --yes --json | ConvertFrom-Json
+Set-Content -LiteralPath (Join-Path $project 'README.md') -Encoding ascii 'Release checklist: run the unit and integration tests.'
+acf --project $project task resume $checkpoint.data.task_id --json
+```
+
+When done, remove the two environment overrides (`Remove-Item Env:ACF_DATA_HOME,Env:ACF_CACHE_HOME`) and discard the temporary directory.
+
+</details>
+
 ## Use ACF on a project
 
 Run from the project root, or pass `--project /path/to/project`. ACF does not silently select a parent project. To keep a declaration in version control, preview `acf node init`, then repeat it with `--apply <token> --yes` to create `.acf/node.toml`. Next, use `node attach` **without** `--external` to grant access to specific files. An existing, unrecognized `.acf/` is never taken over.
@@ -76,16 +105,21 @@ Use `acf <command> -h` for arguments and `acf capabilities --json` for the opera
 | User data directory | Local mount registrations, private knowledge, task checkpoints, and run records. Each working copy has its own state. |
 | User cache directory | Rebuildable source fingerprints. Clearing the cache does not erase a checkpoint. |
 
-Run `acf paths --json` to see the actual locations. `ACF_DATA_HOME` and `ACF_CACHE_HOME` can override them separately; choose absolute, non-overlapping paths outside the project and the installation directory. Cloning a repository copies its committed Markdown, **not** private task history. Do not pass secrets in command arguments: your shell or process list may retain them.
+Run `acf paths --json` to see the actual locations. `ACF_DATA_HOME` and `ACF_CACHE_HOME` can override them separately; choose absolute, non-overlapping paths outside the project and the installation directory. On Windows the defaults are `%LOCALAPPDATA%\v-cli\acf\data` and `%LOCALAPPDATA%\v-cli\acf\cache`. For overrides, prefer directories that do not exist yet so ACF can create them with private permissions. Existing storage must have access limited to the current user, SYSTEM, and local Administrators, including permissions inherited by new database files. ACF does not change existing permissions.
+
+Cloning a repository copies its committed Markdown, **not** private task history. Do not pass secrets in command arguments: your shell or process list may retain them.
 
 ## Development and limits
 
 ```sh
 cargo test --workspace --locked
-# Exercise an installed binary in a disposable project (requires jq):
+cargo clippy --workspace --all-targets --locked -- -D warnings
+# Linux only: exercise an installed binary in a disposable project (requires jq).
 scripts/smoke-installed.sh "$(command -v acf)"
 ```
 
-This release supports a single project at a time on Linux. It does not listen to conversations, synchronize memory across projects, or provide a full backup and restore workflow. Keep independent backups of important records.
+This release supports a single project at a time. The Windows target is Windows 10 version 1803 or later and Windows 11. Project and storage paths must be on local fixed NTFS drives, without network shares, reparse points (including junctions and symlinks), or case-sensitive directories. Use `/` and long file names for project-relative source grants.
+
+ACF does not listen to conversations, synchronize memory across projects, or provide a full backup and restore workflow. Keep independent backups of important records.
 
 License: [Apache-2.0](LICENSE).

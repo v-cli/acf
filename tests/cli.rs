@@ -75,6 +75,14 @@ fn human_help_is_not_an_argument_error() {
     }
     assert_eq!(Sandbox::new().call(&[], 2)["code"], "invalid_arguments");
 }
+
+#[test]
+fn capabilities_report_the_build_platform() {
+    assert_eq!(
+        Sandbox::new().call(&["capabilities"], 0)["platform"],
+        std::env::consts::OS
+    );
+}
 #[test]
 fn readonly_until_exact_approval() {
     let s = Sandbox::new();
@@ -174,7 +182,7 @@ fn contextual_checkpoint_across_processes() {
         0,
     );
     assert_eq!(r["task_id"], id);
-    let report = s.apply(&[
+    let export = [
         "run",
         "export",
         r["run_id"].as_str().unwrap(),
@@ -182,11 +190,19 @@ fn contextual_checkpoint_across_processes() {
         "ReviewResult",
         "--summary",
         "Approved summary only",
-    ]);
+    ];
+    let report = s.apply(&export);
     let exported = fs::read_to_string(s.project.join(report["path"].as_str().unwrap())).unwrap();
     assert!(exported.contains("source_revision: 1"));
     assert!(exported.contains("Approved summary only"));
     assert!(!exported.contains("checked colour"));
+    let second = s.apply(&export);
+    assert_ne!(report["path"], second["path"]);
+    assert_eq!(s.call(&export, 3)["code"], "name_conflict");
+    assert_eq!(
+        fs::read_to_string(s.project.join(report["path"].as_str().unwrap())).unwrap(),
+        exported
+    );
     s.file("ui.md", "changed");
     let v = s.call(&["task", "resume", id], 0);
     assert_eq!(v["needs_review"], true);
@@ -458,14 +474,25 @@ fn refuses_overlapping_roots_without_writing() {
 }
 #[test]
 fn rejects_unsafe_inputs_and_never_takes_over() {
-    use std::os::unix::fs::symlink;
     let s = Sandbox::new();
     s.file("README.md", "inputs");
-    symlink(s.project.join("README.md"), s.project.join("linked.md")).unwrap();
-    s.call(
-        &["node", "attach", "--external", "--source", "linked.md"],
-        1,
+    fs::hard_link(s.project.join("README.md"), s.project.join("hardlink.md")).unwrap();
+    assert_eq!(
+        s.call(
+            &["node", "attach", "--external", "--source", "hardlink.md"],
+            1,
+        )["code"],
+        "source_unavailable"
     );
+    #[cfg(target_os = "linux")]
+    {
+        std::os::unix::fs::symlink(s.project.join("README.md"), s.project.join("linked.md"))
+            .unwrap();
+        s.call(
+            &["node", "attach", "--external", "--source", "linked.md"],
+            1,
+        );
+    }
     s.call(
         &["node", "attach", "--external", "--source", "../escape.md"],
         2,
@@ -481,4 +508,121 @@ fn rejects_unsafe_inputs_and_never_takes_over() {
         "belongs to another tool"
     );
     assert!(!s.dir.path().join("data").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_rejects_junctions_and_ambiguous_components() {
+    let s = Sandbox::new();
+    let outside = s.dir.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("README.md"), "outside").unwrap();
+    for (cwd, link, target) in [
+        (s.project.as_path(), "linked", "..\\outside"),
+        (s.dir.path(), "data", "outside"),
+    ] {
+        let out = Command::new("cmd.exe")
+            .current_dir(cwd)
+            .args(["/d", "/c", "mklink", "/J", link, target])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    // The storage junction is rejected even just querying the paths.
+    assert_eq!(s.call(&["paths"], 1)["code"], "invalid_root");
+    fs::remove_dir(s.dir.path().join("data")).unwrap();
+    s.call(&["--project", "linked", "inspect"], 1);
+    s.call(
+        &[
+            "node",
+            "attach",
+            "--external",
+            "--source",
+            "linked/README.md",
+        ],
+        1,
+    );
+    for path in [
+        "NUL.md",
+        "CoM¹.txt",
+        "doc. /README.md",
+        "doc./README.md",
+        "README.md:more.txt",
+        "bad?/README.md",
+    ] {
+        assert_eq!(
+            s.call(&["node", "attach", "--external", "--source", path], 2)["code"],
+            "invalid_path"
+        );
+    }
+    assert!(!s.dir.path().join("data").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_path_case_keeps_mount_identity_and_detects_overlap() {
+    let s = Sandbox::new();
+    s.file("README.md", "source");
+    let mounted = s.apply(&["node", "attach", "--external", "--source", "readme.MD"]);
+    let alternate = s.project.with_file_name("PROJECT");
+    let alt = alternate.to_str().unwrap();
+    let status = s.call(&["--project", alt, "status"], 0);
+    assert_eq!(status["mount"]["scope"], mounted["mount"]["scope"]);
+    assert_eq!(status["project"], s.call(&["status"], 0)["project"]);
+    for (data, cache, args) in [
+        (
+            s.dir.path().join("data"),
+            s.dir.path().join("DATA").join("cache"),
+            &["paths"][..],
+        ),
+        (
+            alternate.join("local-state"),
+            s.dir.path().join("cache"),
+            &["inspect"][..],
+        ),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_acf"))
+            .current_dir(&s.project)
+            .env("ACF_DATA_HOME", data)
+            .env("ACF_CACHE_HOME", cache)
+            .args(["--json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()["error"]["code"],
+            "invalid_root"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_rejects_broad_storage_acls() {
+    let s = Sandbox::new();
+    s.apply(&["node", "attach", "--external"]);
+    let assert_unsafe = || {
+        assert_eq!(s.call(&["status"], 1)["code"], "unsafe_storage");
+    };
+    // Everyone SID, independent of the system display language.
+    let grant = |path: &Path| {
+        let out = Command::new("icacls.exe")
+            .arg(path)
+            .args(["/grant", "*S-1-1-0:R"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    let data = s.dir.path().join("data");
+    let journal = data.join("registry.sqlite-journal");
+    fs::write(&journal, "unexpected journal").unwrap();
+    grant(&journal);
+    assert_unsafe();
+    assert_eq!(fs::read_to_string(&journal).unwrap(), "unexpected journal");
+    fs::remove_file(&journal).unwrap();
+    grant(&data.join("registry.sqlite"));
+    assert_unsafe();
+    grant(&data);
+    assert_unsafe();
 }

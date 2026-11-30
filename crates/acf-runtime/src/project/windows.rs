@@ -1,0 +1,319 @@
+//! Handle-relative project I/O on local NTFS. Never traverse reparse points
+//! or treat a short-name alias as an authorized source.
+use super::{LIMIT, Node, io, read_text, validate_path};
+use crate::winfs::{self, DIR_ACCESS, check_dir, child, info, long_name};
+use acf_core::{Result, err};
+use std::{
+    env,
+    fs::File,
+    io::{ErrorKind, Write},
+    path::{Component, Path, PathBuf},
+};
+use uuid::Uuid;
+use windows_sys::{
+    Wdk::Storage::FileSystem::{
+        FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF,
+    },
+    Win32::{
+        Foundation::ERROR_CANT_ACCESS_FILE,
+        Storage::FileSystem::{DELETE, FILE_GENERIC_READ, FILE_READ_ATTRIBUTES},
+    },
+};
+
+pub struct Project {
+    pub root: PathBuf,
+    pub identity: String,
+    dirs: Vec<File>,
+}
+
+impl Project {
+    pub fn open(path: &Path) -> Result<Self> {
+        let absolute;
+        let path = if path.is_absolute() {
+            path
+        } else {
+            if path.has_root()
+                || path
+                    .components()
+                    .any(|part| matches!(part, Component::Prefix(_) | Component::ParentDir))
+            {
+                return Err(err(
+                    "invalid_path",
+                    "Use an absolute drive path or relative project path",
+                ));
+            }
+            absolute = env::current_dir().map_err(io)?.join(path);
+            &absolute
+        };
+        let (drive, parts) = winfs::local_root(path).map_err(io)?;
+        let mut dirs = vec![drive];
+        for part in parts {
+            let dir = child(
+                dirs.last().unwrap(),
+                part,
+                DIR_ACCESS,
+                FILE_OPEN,
+                FILE_DIRECTORY_FILE,
+                None,
+            )
+            .map_err(io)?;
+            check_dir(&dir).map_err(io)?;
+            dirs.push(dir);
+        }
+        let dir = dirs.last().unwrap();
+        let root = winfs::final_path(dir).map_err(io)?;
+        if root.to_str().is_none() {
+            return Err(err("invalid_path", "Non-UTF-8 root unsupported"));
+        }
+        let m = info(dir).map_err(io)?;
+        let index = (u64::from(m.nFileIndexHigh) << 32) | u64::from(m.nFileIndexLow);
+        Ok(Self {
+            root,
+            identity: format!("{}:{index}", m.dwVolumeSerialNumber),
+            dirs,
+        })
+    }
+
+    fn dir(&self) -> &File {
+        self.dirs.last().unwrap()
+    }
+
+    pub fn regular_entry(&self, name: &str) -> Result<bool> {
+        match child(
+            self.dir(),
+            name.as_ref(),
+            FILE_READ_ATTRIBUTES,
+            FILE_OPEN,
+            0,
+            None,
+        ) {
+            Ok(file) => Ok(winfs::is_regular(&info(&file).map_err(io)?)
+                && long_name(&file, name.as_ref()).is_ok()),
+            Err(e)
+                if e.kind() == ErrorKind::NotFound
+                    || e.raw_os_error() == Some(ERROR_CANT_ACCESS_FILE as i32) =>
+            {
+                Ok(false)
+            }
+            Err(e) => Err(io(e)),
+        }
+    }
+
+    pub fn has_acf(&self) -> Result<bool> {
+        entry_exists(self.dir(), ".acf")
+    }
+
+    pub(super) fn read_raw(&self, path: &str, source: bool) -> Result<String> {
+        let mut parent = self.dir();
+        let mut dirs = Vec::new();
+        let mut actual = Vec::new();
+        let mut parts = path.split('/').peekable();
+        while let Some(part) = parts.next() {
+            if parts.peek().is_none() {
+                let file = child(
+                    parent,
+                    part.as_ref(),
+                    FILE_GENERIC_READ,
+                    FILE_OPEN,
+                    FILE_NON_DIRECTORY_FILE,
+                    None,
+                )
+                .map_err(io)?;
+                let m = info(&file).map_err(io)?;
+                let size = (u64::from(m.nFileSizeHigh) << 32) | u64::from(m.nFileSizeLow);
+                if !winfs::is_regular(&m) || m.nNumberOfLinks != 1 || size > LIMIT as u64 {
+                    return Err(err(
+                        "source_unavailable",
+                        "Source is not a bounded regular file",
+                    ));
+                }
+                actual.push(long_name(&file, part.as_ref()).map_err(io)?);
+                if source && path != crate::routes::PATH {
+                    // The authorization rules apply to the actual spelling too.
+                    // The exact routes grant was already checked component by component.
+                    let canonical: Vec<_> = actual.iter().map(|s| s.to_str().unwrap()).collect();
+                    validate_path(&canonical.join("/"))?;
+                }
+                return read_text(file);
+            }
+            let dir = child(
+                parent,
+                part.as_ref(),
+                DIR_ACCESS,
+                FILE_OPEN,
+                FILE_DIRECTORY_FILE,
+                None,
+            )
+            .map_err(io)?;
+            check_dir(&dir).map_err(io)?;
+            actual.push(long_name(&dir, part.as_ref()).map_err(io)?);
+            dirs.push(dir);
+            parent = dirs.last().unwrap();
+        }
+        Err(err("invalid_path", "Empty path"))
+    }
+
+    pub fn name_taken(&self, area: &str, folder: &str, name: &str) -> Result<bool> {
+        let mut dirs = Vec::new();
+        let mut parent = self.dir();
+        for part in [".acf", area, folder] {
+            let dir = match child(
+                parent,
+                part.as_ref(),
+                DIR_ACCESS,
+                FILE_OPEN,
+                FILE_DIRECTORY_FILE,
+                None,
+            ) {
+                Ok(dir) => dir,
+                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+                Err(e) => return Err(io(e)),
+            };
+            check_dir(&dir).map_err(io)?;
+            long_name(&dir, part.as_ref()).map_err(io)?;
+            dirs.push(dir);
+            parent = dirs.last().unwrap();
+        }
+        entry_exists(parent, name)
+    }
+
+    pub fn publish(&self, area: &str, folder: &str, name: &str, body: &str) -> Result<()> {
+        let mut dirs = Vec::new();
+        let mut parent = self.dir();
+        for (part, disposition) in [
+            (".acf", FILE_OPEN),
+            (area, FILE_OPEN_IF),
+            (folder, FILE_OPEN_IF),
+        ] {
+            let dir = child(
+                parent,
+                part.as_ref(),
+                DIR_ACCESS,
+                disposition,
+                FILE_DIRECTORY_FILE,
+                None,
+            )
+            .map_err(io)?;
+            check_dir(&dir).map_err(io)?;
+            long_name(&dir, part.as_ref()).map_err(io)?;
+            dirs.push(dir);
+            parent = dirs.last().unwrap();
+        }
+        let temp = format!(".acf-tmp-{}", Uuid::new_v4());
+        let mut file = new_file(parent, &temp)?;
+        let result = (|| {
+            file.write_all(body.as_bytes()).map_err(io)?;
+            file.sync_all().map_err(io)?;
+            winfs::rename_new(&file, name.as_ref()).map_err(|e| {
+                if e.kind() == ErrorKind::AlreadyExists {
+                    err(
+                        "name_conflict",
+                        "Target exists; review it or use distinct keywords",
+                    )
+                } else {
+                    io(e)
+                }
+            })
+        })();
+        if result.is_err() {
+            winfs::discard(&file);
+        }
+        result
+    }
+
+    pub fn init(&self) -> Result<Node> {
+        if self.has_acf()? {
+            return Err(err("node_conflict", ".acf already exists"));
+        }
+        let node = Node {
+            schema_version: 1,
+            node_id: Uuid::new_v4(),
+        };
+        let stage = format!(".acf-init-{}", Uuid::new_v4());
+        let dir = child(
+            self.dir(),
+            stage.as_ref(),
+            DIR_ACCESS | DELETE,
+            FILE_CREATE,
+            FILE_DIRECTORY_FILE,
+            None,
+        )
+        .map_err(io)?;
+        let result = (|| {
+            check_dir(&dir).map_err(io)?;
+            let mut file = new_file(&dir, "node.toml")?;
+            if let Err(e) = writeln!(file, "schema_version = 1\nnode_id = \"{}\"", node.node_id)
+                .and_then(|()| file.sync_all())
+            {
+                winfs::discard(&file);
+                return Err(io(e));
+            }
+            // NTFS can reject renaming a directory while a child is open.
+            drop(file);
+            if let Err(e) = winfs::rename_new(&dir, ".acf".as_ref()) {
+                if let Ok(tmp) = child(
+                    &dir,
+                    "node.toml".as_ref(),
+                    DELETE,
+                    FILE_OPEN,
+                    FILE_NON_DIRECTORY_FILE,
+                    None,
+                ) {
+                    winfs::discard(&tmp);
+                }
+                return Err(if e.kind() == ErrorKind::AlreadyExists {
+                    err("node_conflict", ".acf already exists")
+                } else {
+                    io(e)
+                });
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            winfs::discard(&dir);
+        }
+        result?;
+        Ok(node)
+    }
+}
+
+fn entry_exists(dir: &File, name: &str) -> Result<bool> {
+    match child(dir, name.as_ref(), FILE_READ_ATTRIBUTES, FILE_OPEN, 0, None) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) if e.raw_os_error() == Some(ERROR_CANT_ACCESS_FILE as i32) => Ok(true),
+        Err(e) => Err(io(e)),
+    }
+}
+
+fn new_file(dir: &File, name: &str) -> Result<File> {
+    winfs::temp_file(dir, name.as_ref()).map_err(io)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn publish_never_replaces_a_case_variant() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = Project::open(tmp.path()).unwrap();
+        p.init().unwrap();
+        p.publish("knowledge", "facts", "Report.md", "original")
+            .unwrap();
+        assert!(p.name_taken("knowledge", "facts", "report.md").unwrap());
+        assert_eq!(
+            p.publish("knowledge", "facts", "report.md", "replacement")
+                .unwrap_err()
+                .code,
+            "name_conflict"
+        );
+        let folder = tmp.path().join(".acf").join("knowledge").join("facts");
+        assert_eq!(
+            fs::read_to_string(folder.join("Report.md")).unwrap(),
+            "original"
+        );
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+    }
+}

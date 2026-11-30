@@ -1,61 +1,63 @@
 //! User-owned state, disjoint from both the project and disposable cache.
 use crate::project::Project;
 use acf_core::{Grant, Result, Scope, err};
-use rusqlite::{Connection, OpenFlags as F, OptionalExtension, params};
+use rusqlite::{Connection as SqlConnection, OpenFlags as F, OptionalExtension, params};
 use serde::Serialize;
 use std::{
-    env, fs,
+    env,
     io::Read,
-    os::unix::fs::{DirBuilderExt, MetadataExt},
-    path::{Component, Path, PathBuf},
+    ops::{Deref, DerefMut},
+    path::{Path, PathBuf},
     time::Duration,
 };
 use uuid::Uuid;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(windows)]
+mod windows;
+#[cfg(target_os = "linux")]
+use linux as platform;
+use platform::{normalize, overlaps};
+#[cfg(windows)]
+use windows as platform;
+
+pub struct Connection {
+    inner: SqlConnection,
+    // Keep the directory chain pinned until SQLite has closed the database.
+    #[cfg(windows)]
+    _storage: platform::Prepared,
+}
+
+impl Deref for Connection {
+    type Target = SqlConnection;
+    fn deref(&self) -> &SqlConnection {
+        &self.inner
+    }
+}
+
+impl DerefMut for Connection {
+    fn deref_mut(&mut self) -> &mut SqlConnection {
+        &mut self.inner
+    }
+}
+
 fn io(e: impl std::fmt::Display) -> acf_core::Error {
     err("local_storage", format!("Local storage: {e}"))
 }
 pub fn db(e: rusqlite::Error) -> acf_core::Error {
     err("database", format!("Local database: {e}"))
 }
-fn clean(p: &Path) -> Result<()> {
-    if !p.is_absolute()
-        || p.parent().is_none()
-        || p.components()
-            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
-    {
-        return Err(err("invalid_root", "Use an absolute non-root storage path"));
-    }
-    for a in p.ancestors() {
-        match fs::symlink_metadata(a) {
-            Ok(m) if m.file_type().is_symlink() => {
-                return Err(err(
-                    "invalid_root",
-                    "Symlinks in storage roots are unsupported",
-                ));
-            }
-            Ok(_) => (),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(e) => return Err(io(e)),
-        }
-    }
-    Ok(())
-}
 fn root(var: &str, platform: Option<PathBuf>) -> Result<(PathBuf, &'static str)> {
     let (p, from) = if let Some(v) = env::var_os(var) {
         (PathBuf::from(v), "environment")
     } else {
         (
-            platform
-                .ok_or_else(|| err("invalid_root", "Platform home unavailable"))?
-                .join("v-cli/acf"),
+            platform.ok_or_else(|| err("invalid_root", "Platform home unavailable"))?,
             "platform",
         )
     };
-    clean(&p)?;
-    Ok((p, from))
-}
-fn overlaps(a: &Path, b: &Path) -> bool {
-    a.starts_with(b) || b.starts_with(a)
+    Ok((normalize(&p)?, from))
 }
 #[derive(Serialize)]
 pub struct Roots {
@@ -66,12 +68,15 @@ pub struct Roots {
 }
 impl Roots {
     pub fn resolve() -> Result<Self> {
-        let (data, data_source) = root("ACF_DATA_HOME", dirs::data_local_dir())?;
-        let (cache, cache_source) = root("ACF_CACHE_HOME", dirs::cache_dir())?;
+        let (data, cache) = platform::defaults();
+        let (data, data_source) = root("ACF_DATA_HOME", data)?;
+        let (cache, cache_source) = root("ACF_CACHE_HOME", cache)?;
         if overlaps(&data, &cache) {
             return Err(err("invalid_root", "Data and cache roots must be disjoint"));
         }
         let exe = env::current_exe().map_err(io)?;
+        #[cfg(windows)]
+        let exe = exe.canonicalize().map_err(io)?;
         if exe
             .parent()
             .is_some_and(|bin| overlaps(bin, &data) || overlaps(bin, &cache))
@@ -149,38 +154,14 @@ fn open(
     app: i64,
     schema: &str,
 ) -> Result<Option<Connection>> {
-    clean(path)?;
-    let exists = match fs::symlink_metadata(path) {
-        Ok(m) if m.is_file() => true,
-        Ok(_) => return Err(err("invalid_root", "Database path is not a regular file")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => return Err(io(e)),
-    };
-    if !exists && !create {
+    let Some(prepared) = platform::prepare(base, path, create)? else {
         return Ok(None);
-    }
-    let parent = path.parent().unwrap();
-    if create {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(parent)
-            .map_err(io)?;
-    }
-    for a in parent.ancestors().take_while(|p| p.starts_with(base)) {
-        let m = fs::metadata(a).map_err(io)?;
-        if m.uid() != rustix::process::geteuid().as_raw() || m.mode() & 0o077 != 0 {
-            return Err(err(
-                "unsafe_storage",
-                "ACF data directories must be user-owned and mode 0700",
-            ));
-        }
-    }
+    };
+    let exists = prepared.file.is_some();
     // Opening a WAL database even read-only can materialize -shm/-wal. Reject
     // unknown or replaced databases before asking SQLite to inspect any pages.
-    if exists {
+    if let Some(mut file) = prepared.file.as_ref() {
         let mut header = [0u8; 100];
-        let mut file = fs::File::open(path).map_err(io)?;
         file.read_exact(&mut header)
             .map_err(|_| err("incompatible", "Truncated SQLite header"))?;
         if &header[..16] != b"SQLite format 3\0"
@@ -193,6 +174,10 @@ fn open(
             ));
         }
     }
+    // A separate file handle is not needed on Linux. Drop it before using
+    // SQLite: closing descriptors can release the process's POSIX locks.
+    #[cfg(target_os = "linux")]
+    drop(prepared);
     let flags = if write {
         F::SQLITE_OPEN_READ_WRITE
             | if create {
@@ -203,7 +188,7 @@ fn open(
     } else {
         F::SQLITE_OPEN_READ_ONLY
     };
-    let c = Connection::open_with_flags(path, flags | F::SQLITE_OPEN_NOFOLLOW).map_err(db)?;
+    let c = SqlConnection::open_with_flags(path, flags | F::SQLITE_OPEN_NOFOLLOW).map_err(db)?;
     c.busy_timeout(Duration::from_secs(3)).map_err(db)?;
     c.execute_batch("PRAGMA trusted_schema=OFF;").map_err(db)?;
     if create && !exists {
@@ -234,7 +219,11 @@ fn open(
             "Unrecognized SQLite file/schema or journal mode",
         ));
     }
-    Ok(Some(c))
+    Ok(Some(Connection {
+        inner: c,
+        #[cfg(windows)]
+        _storage: prepared,
+    }))
 }
 #[derive(Debug, Serialize)]
 pub struct Mount {
@@ -244,7 +233,7 @@ pub struct Mount {
     pub grants: Vec<Grant>,
     pub identity: String,
 }
-pub fn mount(c: &Connection, p: &Project) -> Result<Option<Mount>> {
+pub fn mount(c: &SqlConnection, p: &Project) -> Result<Option<Mount>> {
     let row = c
         .query_row(
             "SELECT node,mount,external,active,grants,identity FROM mounts WHERE path=?",
@@ -276,12 +265,12 @@ pub fn mount(c: &Connection, p: &Project) -> Result<Option<Mount>> {
     })
     .transpose()
 }
-pub fn register(c: &Connection, p: &Project, m: &Mount) -> Result<()> {
+pub fn register(c: &SqlConnection, p: &Project, m: &Mount) -> Result<()> {
     c.execute("INSERT INTO mounts VALUES (?1,?2,?3,?4,?5,1,?6) ON CONFLICT(path) DO UPDATE SET active=1, grants=excluded.grants",params![p.root.to_str(),p.identity,m.scope.node_id.to_string(),m.scope.mount_id.to_string(),m.external,serde_json::to_string(&m.grants).map_err(io)?]).map_err(db)?;
     Ok(())
 }
 pub fn save(
-    c: &Connection,
+    c: &SqlConnection,
     kind: &str,
     id: Uuid,
     expected: u64,
@@ -306,7 +295,7 @@ pub fn save(
     }
     Ok(())
 }
-pub fn get(c: &Connection, kind: &str, id: Uuid) -> Result<serde_json::Value> {
+pub fn get(c: &SqlConnection, kind: &str, id: Uuid) -> Result<serde_json::Value> {
     let text: String = c
         .query_row(
             "SELECT body FROM records WHERE kind=? AND id=?",
@@ -318,7 +307,7 @@ pub fn get(c: &Connection, kind: &str, id: Uuid) -> Result<serde_json::Value> {
         .ok_or_else(|| err("not_found", "Record not found in this mount"))?;
     serde_json::from_str(&text).map_err(io)
 }
-pub fn list(c: &Connection, kind: &str) -> Result<Vec<serde_json::Value>> {
+pub fn list(c: &SqlConnection, kind: &str) -> Result<Vec<serde_json::Value>> {
     let mut q = c
         .prepare("SELECT body FROM records WHERE kind=? ORDER BY updated DESC,id LIMIT 100")
         .map_err(db)?;
