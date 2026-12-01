@@ -63,7 +63,7 @@ impl Project {
         }
         Err(err("invalid_path", "Empty path"))
     }
-    pub(super) fn read_raw(&self, path: &str, _source: bool) -> Result<String> {
+    pub(crate) fn read_raw(&self, path: &str, _source: bool) -> Result<String> {
         let (parent, name) = self.parent(path)?;
         let file: File = fs::openat(
             parent,
@@ -121,9 +121,13 @@ impl Project {
             };
             d = fs::openat(&d, part, DIR, Mode::empty()).map_err(io)?.into();
         }
+        Self::install_new(&d, name, body)
+    }
+
+    fn install_new(d: &File, name: &str, body: &str) -> Result<()> {
         let temp = format!(".acf-tmp-{}", Uuid::new_v4());
         let mut f: File = fs::openat(
-            &d,
+            d,
             temp.as_str(),
             OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY,
             Mode::from_raw_mode(0o644),
@@ -133,25 +137,79 @@ impl Project {
         let result = (|| {
             f.write_all(body.as_bytes()).map_err(io)?;
             f.sync_all().map_err(io)?;
-            fs::renameat_with(&d, temp.as_str(), &d, name, RenameFlags::NOREPLACE).map_err(
-                |e| {
-                    if e == rustix::io::Errno::EXIST {
-                        err(
-                            "name_conflict",
-                            "Target exists; review it or use distinct keywords",
-                        )
-                    } else {
-                        io(e)
-                    }
-                },
-            )?;
+            fs::renameat_with(d, temp.as_str(), d, name, RenameFlags::NOREPLACE).map_err(|e| {
+                if e == rustix::io::Errno::EXIST {
+                    err(
+                        "name_conflict",
+                        "Target exists; review it or use distinct keywords",
+                    )
+                } else {
+                    io(e)
+                }
+            })?;
             d.sync_all().map_err(io)
         })();
         if result.is_err() {
-            let _ = fs::unlinkat(&d, temp.as_str(), fs::AtFlags::empty());
+            let _ = fs::unlinkat(d, temp.as_str(), fs::AtFlags::empty());
         }
         result
     }
+    pub(crate) fn instruction_name(&self) -> Result<Option<String>> {
+        let mut found = None;
+        for entry in fs::Dir::read_from(&self.dir).map_err(io)? {
+            let entry = entry.map_err(io)?;
+            let bytes = entry.file_name().to_bytes();
+            if bytes.eq_ignore_ascii_case(b"AGENTS.md") {
+                if found.is_some() {
+                    return Err(err(
+                        "instructions_conflict",
+                        "Multiple case variants of AGENTS.md; resolve the ambiguity first",
+                    ));
+                }
+                found = Some(std::str::from_utf8(bytes).unwrap().to_owned());
+            }
+        }
+        Ok(found)
+    }
+
+    pub(crate) fn write_instructions(
+        &self,
+        path: &str,
+        before: Option<&str>,
+        after: Option<&str>,
+    ) -> Result<()> {
+        let stale = || err("stale_preview", "Instruction file changed; preview again");
+        if self.instruction_name()?.as_deref() != before.map(|_| path) {
+            return Err(stale());
+        }
+        let Some(before) = before else {
+            return Self::install_new(&self.dir, path, after.unwrap());
+        };
+        let mut file: File = fs::openat(
+            &self.dir,
+            path,
+            OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .map_err(io)?
+        .into();
+        fs::flock(&file, fs::FlockOperation::NonBlockingLockExclusive).map_err(io)?;
+        let m = file.metadata().map_err(io)?;
+        if !m.is_file() || m.nlink() != 1 || m.len() > LIMIT as u64 || read_text(&file)? != before {
+            return Err(stale());
+        }
+        let name = fs::statat(&self.dir, path, fs::AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
+        if name.st_dev != m.dev() || name.st_ino != m.ino() || name.st_nlink != 1 {
+            return Err(stale());
+        }
+        if let Some(after) = after {
+            super::replace_text(&mut file, before, after)
+        } else {
+            fs::unlinkat(&self.dir, path, fs::AtFlags::empty()).map_err(io)?;
+            self.dir.sync_all().map_err(io)
+        }
+    }
+
     /// Install a complete new declaration with one no-replace directory rename.
     pub fn init(&self) -> Result<Node> {
         if self.has_acf()? {

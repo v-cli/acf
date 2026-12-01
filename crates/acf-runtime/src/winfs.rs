@@ -210,11 +210,11 @@ pub fn temp_file(parent: &File, name: &OsStr) -> io::Result<File> {
     )
 }
 
-pub fn open_note_exclusive(parent: &File, name: &OsStr) -> io::Result<File> {
+pub fn open_text_exclusive(parent: &File, name: &OsStr, delete: bool) -> io::Result<File> {
     open_child(
         parent,
         name,
-        FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+        FILE_GENERIC_READ | FILE_GENERIC_WRITE | if delete { DELETE } else { 0 },
         FILE_OPEN,
         FILE_NON_DIRECTORY_FILE,
         None,
@@ -411,14 +411,23 @@ pub fn rename_new(file: &File, name: &OsStr) -> io::Result<()> {
 }
 
 pub fn discard(file: &File) {
+    let _ = delete_file(file);
+}
+
+pub fn delete_file(file: &File) -> io::Result<()> {
     let data = FILE_DISPOSITION_INFO { DeleteFile: true };
     // SAFETY: file is live and data matches the information class.
-    unsafe {
+    if unsafe {
         SetFileInformationByHandle(
             file.as_raw_handle(),
             FileDispositionInfo,
             ptr::from_ref(&data).cast(),
             size_of::<FILE_DISPOSITION_INFO>() as u32,
-        );
+        )
+    } == 0
+    {
+        Err(Error::last_os_error())
+    } else {
+        Ok(())
     }
 }

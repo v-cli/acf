@@ -63,6 +63,25 @@ impl Project {
     }
 }
 
+// Preserve file metadata and restore the reviewed bytes on a reported write failure.
+// The caller holds an exclusive (advisory on Linux) lock and has compared the bytes.
+fn replace_text(file: &mut std::fs::File, before: &str, after: &str) -> Result<()> {
+    use std::io::{Seek, Write};
+    let mut put = |s: &str| -> std::io::Result<()> {
+        file.rewind()?;
+        file.write_all(s.as_bytes())?;
+        file.set_len(s.len() as u64)?;
+        file.sync_all()
+    };
+    if let Err(e) = put(after) {
+        return Err(match put(before) {
+            Ok(()) => io(format!("Write failed; original restored: {e}")),
+            Err(restore) => io(format!("Write failed: {e}; restoration failed: {restore}")),
+        });
+    }
+    Ok(())
+}
+
 fn read_text(file: impl Read) -> Result<String> {
     let mut bytes = Vec::new();
     file.take(LIMIT as u64 + 1)

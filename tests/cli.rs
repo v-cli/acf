@@ -77,6 +77,134 @@ fn human_help_is_not_an_argument_error() {
 }
 
 #[test]
+fn instructions_preview_scope_and_lifecycle() {
+    let s = Sandbox::new();
+    let path = s.project.join("AGENTS.md");
+    let status = || s.call(&["instructions", "status"], 0);
+    assert_eq!(status()["state"], "absent");
+    let preview = s.call(&["on"], 0);
+    assert_eq!(preview["details"]["change"], "create");
+    assert_eq!(preview["details"]["policy"], "read-only");
+    assert!(!path.exists());
+    let token = preview["preview_token"].as_str().unwrap();
+    assert_eq!(
+        s.call(&["on", "--policy", "shared", "--apply", token, "--yes"], 3)["code"],
+        "stale_preview"
+    );
+    s.call(&["instructions", "install", "--apply", token, "--yes"], 0);
+    assert!(fs::read_to_string(&path).unwrap().is_ascii());
+    assert_eq!(status()["policy"], "read-only");
+    for policy in ["private", "shared"] {
+        s.apply(&["on", "--policy", policy]);
+        assert_eq!(status()["policy"], policy);
+        assert_eq!(s.apply(&["on"])["change"], "unchanged");
+    }
+    assert_eq!(s.apply(&["instructions", "remove"])["change"], "delete");
+    assert!(!path.exists());
+    assert_eq!(s.apply(&["off"])["change"], "unchanged");
+    assert!(!s.project.join(".acf").exists());
+    assert!(!s.dir.path().join("data").exists());
+    assert!(!s.dir.path().join("cache").exists());
+}
+
+#[test]
+fn instructions_preserve_existing_bytes_and_new_user_content() {
+    for original in [
+        "",
+        "\u{feff}---\r\ntitle: Example\r\n---\r\n# 手写\r\nNo final newline",
+        "# Project rules\nAsk before publishing.\n",
+    ] {
+        let s = Sandbox::new();
+        let name = "agents.md";
+        let path = s.project.join(name);
+        s.file(name, original);
+        let preview = s.call(&["on"], 0);
+        assert_eq!(preview["details"]["path"], name);
+        assert!(preview["details"]["host_filename_notice"].is_string());
+        s.apply(&["on"]);
+        let managed = fs::read_to_string(&path).unwrap();
+        if original.starts_with('\u{feff}') {
+            assert!(managed.starts_with("\u{feff}---\r\ntitle: Example\r\n---\r\n<!-- acf:"));
+            assert!(!managed.replace("\r\n", "").contains('\n'));
+        }
+        assert_eq!(s.apply(&["off"])["change"], "edit");
+        assert_eq!(fs::read(&path).unwrap(), original.as_bytes());
+    }
+    let s = Sandbox::new();
+    s.apply(&["on"]);
+    let managed = fs::read_to_string(s.project.join("AGENTS.md")).unwrap();
+    s.file("AGENTS.md", &(managed + "New user rules\n"));
+    s.apply(&["off"]);
+    assert_eq!(
+        fs::read(s.project.join("AGENTS.md")).unwrap(),
+        b"New user rules\n"
+    );
+}
+
+#[test]
+fn instructions_refuse_stale_or_unowned_edits() {
+    let s = Sandbox::new();
+    s.file("AGENTS.md", "outside the block");
+    s.apply(&["on"]);
+    let managed = fs::read_to_string(s.project.join("AGENTS.md")).unwrap();
+    let preview = s.call(&["off"], 0);
+    s.file("AGENTS.md", &(managed.clone() + " changed"));
+    assert_eq!(
+        s.call(
+            &[
+                "off",
+                "--apply",
+                preview["preview_token"].as_str().unwrap(),
+                "--yes"
+            ],
+            3
+        )["code"],
+        "stale_preview"
+    );
+    let modified = managed.replace("Plans, passing tests", "My plans, passing tests");
+    s.file("AGENTS.md", &modified);
+    let status = s.call(&["instructions", "status"], 0);
+    assert_eq!(status["state"], "modified");
+    assert!(
+        status["review"]["current"]
+            .as_str()
+            .unwrap()
+            .contains("My plans")
+    );
+    assert!(!status["review"].to_string().contains("outside the block"));
+    for drift in [
+        modified,
+        managed.replace("<!-- /acf:instructions -->", ""),
+        managed.repeat(2),
+    ] {
+        s.file("AGENTS.md", &drift);
+        assert_eq!(s.call(&["off"], 3)["code"], "instructions_conflict");
+        assert_eq!(s.call(&["on"], 3)["code"], "instructions_conflict");
+        assert_eq!(
+            fs::read_to_string(s.project.join("AGENTS.md")).unwrap(),
+            drift
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn instructions_refuse_name_ambiguity_and_links() {
+    let s = Sandbox::new();
+    s.file("AGENTS.md", "first");
+    s.file("agents.md", "second");
+    assert_eq!(s.call(&["on"], 3)["code"], "instructions_conflict");
+    let link = s.project.join("agents.md");
+    fs::remove_file(&link).unwrap();
+    fs::hard_link(s.project.join("AGENTS.md"), s.dir.path().join("link")).unwrap();
+    assert_eq!(s.call(&["on"], 1)["code"], "source_unavailable");
+    fs::remove_file(s.project.join("AGENTS.md")).unwrap();
+    std::os::unix::fs::symlink(s.dir.path().join("link"), link).unwrap();
+    assert_eq!(s.call(&["on"], 1)["code"], "filesystem");
+    assert_eq!(fs::read(s.dir.path().join("link")).unwrap(), b"first");
+}
+
+#[test]
 fn capabilities_report_the_build_platform() {
     let s = Sandbox::new();
     let caps = s.call(&["capabilities"], 0);

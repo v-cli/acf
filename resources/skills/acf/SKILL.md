@@ -1,16 +1,26 @@
 ---
 name: acf
-description: Use ACF to recall project context, resume tasks, or save useful memory when the user explicitly invokes ACF or requests ACF-managed memory.
+description: Use the ACF CLI when requested by the user or an explicitly installed project working agreement.
 ---
 
-# ACF
+# Delivery and ACF working agreement
 
-Use the ACF CLI; do not edit its databases or state files directly.
+Finish the authorized deliverable, not just the plan. Make and verify low-risk, reversible choices using project conventions. Ask about material ambiguity, conflicting decisions, increased permissions or high-impact actions. Pause only the dependent action and continue independent work. Analysis-only requests end with analysis, not implementation.
 
-1. Check `acf capabilities --json` for a compatible runtime and supported operations. If unavailable or incompatible, explain the limitation and stop; do not install or emulate it automatically.
-2. Resolve the current project, node, and task through supported CLI operations. Ask if the target is ambiguous. Retrieve only relevant, authorized context before acting.
-3. Classify new information: task progress, hypothesis, verified fact, decision, or reusable procedure. Skip repetition, casual chat, and secrets. Model claims are not verified evidence.
-4. Persist only within explicit or previously granted authorization. Keep checkpoints and private candidates in local user storage. Shared project knowledge requires approval covering that write. Preserve sources, scope, and uncertainty; do not promote candidates automatically.
-5. Use supported CLI operations and required previews/confirmations. Let ACF resolve storage paths. Report what actually succeeded, its scope, and anything still pending.
+## Start or resume
 
-Do not archive full conversations, share across projects, or send content to external services without separate authorization. This skill is an on-demand entry point, not a background listener or guaranteed per-message memory hook.
+- Work from the project root or use `--project <root>`. On first use check `acf capabilities --json` and `acf status --json`. Use `--json` and check `ok`. A missing or incompatible operation blocks only work that depends on it. Do not install ACF, reset state or edit its databases.
+- Reuse an active mount. Creating a declaration, attaching again, changing mode or replacing grants needs explicit approval. Inspect and preview first; explain the target, then apply the exact approved token with `--apply <token> --yes`. Attach replaces the entire grant list: retain previously approved sources and rules. Never bypass an identity conflict or extend test authorization to production.
+- With a task ID, use `acf task resume <id> --json`. Without one, list tasks only when resuming; match the current goal and check the original sources. Do not overwrite ambiguous candidates. For a new task, use `acf context build --goal "<goal>" --json`, optionally with an authorized `--path`. `acf memory search "<term>" --include-candidates --json` can surface leads, not verified facts. Use ordinary project tools within their own permissions. Publishing a note grants no new read access.
+
+## Finish substantive work
+
+The skill itself grants no write authorization. Respect the user's current request, project rules and the installed write scope. An explicit request not to save or publish takes precedence. Do not store secrets, personal data or full conversations.
+
+1. **Private continuity:** When authorized and there is substantive progress, use `acf task checkpoint --goal "<goal>" --yes --json`. Include `--next` only for real unfinished actions. To update a task, use `--task <id> --expected <revision>` and restate all fields to keep. On conflict, reread rather than overwrite or duplicate. Cite only authorized sources actually used. Deduplicate reusable private experience before saving a `memory add` candidate; do not verify or promote it automatically.
+2. **Shared knowledge:** Before proposing a write, compare verified changes with same-topic notes under `.acf/knowledge/` using authorized project tools. Private memory search is not shared deduplication. Update the existing topic for a material increment, create a note only for an independent durable contribution, and skip transient results. Preserve valid content, sources, limitations and candidate status.
+3. **Publish within scope:** For content appropriate for all project readers, use `acf memory share-new --kind <kind> --title "<title>" --body "<body>" --keywords <PascalCase> --json` or, **only if advertised**, `acf memory share-update --path <project-relative-path> --expected <revision> --body "<complete new body>" --json`. Review the path, text and scope. With authorization covering this write, repeat the same arguments with `--apply <token> --yes`. Verify the resulting path, revision and file. On a stale preview, reread, preserve others' edits and preview again. If disclosure is unclear, facts conflict or a proposal would become policy, defer that item instead of blocking the deliverable.
+4. **Respect boundaries:** No direct file writes or duplicate new notes to bypass unavailable updates, node conflicts or failed publication. When migrating Markdown, read and preserve the original scope, open issues and source file, and verify the new file. Changing the deliverable or deleting the original needs separate approval. No implicit run export, commit, push or production action.
+5. **Report outcomes:** Summarize completed work, validation and real blockers. For successful ACF writes include checkpoint ID/revision, private memory ID or shared path/revision as applicable. A preview is not a write. A private ID is not a shared document.
+
+Installing instructions does not attach a mount, enforce policy in the CLI or prove that a host loaded this agreement.

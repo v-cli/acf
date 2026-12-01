@@ -6,7 +6,7 @@ use acf_core::{Result, err};
 use std::{
     env,
     fs::File,
-    io::{ErrorKind, Seek, SeekFrom, Write},
+    io::{ErrorKind, Write},
     path::{Component, Path, PathBuf},
 };
 use uuid::Uuid;
@@ -103,7 +103,7 @@ impl Project {
         entry_exists(self.dir(), ".acf")
     }
 
-    pub(super) fn read_raw(&self, path: &str, source: bool) -> Result<String> {
+    pub(crate) fn read_raw(&self, path: &str, source: bool) -> Result<String> {
         let mut parent = self.dir();
         let mut dirs = Vec::new();
         let mut actual = Vec::new();
@@ -177,7 +177,7 @@ impl Project {
         }
         let knowledge = open_dir(&acf, "knowledge")?;
         let parent = open_dir(&knowledge, folder)?;
-        let mut file = winfs::open_note_exclusive(&parent, name.as_ref()).map_err(io)?;
+        let mut file = winfs::open_text_exclusive(&parent, name.as_ref(), false).map_err(io)?;
         check_text_file(&file)?;
         let actual = long_name(&file, name.as_ref()).map_err(io)?;
         validate_path(&format!(
@@ -188,23 +188,7 @@ impl Project {
             return Err(err("stale_preview", "Shared note changed; preview again"));
         }
         check_text_file(&file)?;
-        let write = |file: &mut File, text: &str| {
-            file.seek(SeekFrom::Start(0))?;
-            file.write_all(text.as_bytes())?;
-            file.set_len(text.len() as u64)?;
-            file.sync_all()
-        };
-        // Keep the same exclusive handle for comparison, writing, and recovery.
-        // This cannot make an in-place edit atomic across a crash.
-        if let Err(e) = write(&mut file, after) {
-            return Err(match write(&mut file, before) {
-                Ok(()) => io(format!("Shared note write failed; original restored: {e}")),
-                Err(restore) => io(format!(
-                    "Shared note write failed: {e}; could not restore original: {restore}"
-                )),
-            });
-        }
-        Ok(())
+        super::replace_text(&mut file, before, after)
     }
 
     pub fn name_taken(&self, area: &str, folder: &str, name: &str) -> Result<bool> {
@@ -253,6 +237,10 @@ impl Project {
             dirs.push(dir);
             parent = dirs.last().unwrap();
         }
+        Self::install_new(parent, name, body)
+    }
+
+    fn install_new(parent: &File, name: &str, body: &str) -> Result<()> {
         let temp = format!(".acf-tmp-{}", Uuid::new_v4());
         let mut file = new_file(parent, &temp)?;
         let result = (|| {
@@ -273,6 +261,50 @@ impl Project {
             winfs::discard(&file);
         }
         result
+    }
+
+    pub(crate) fn instruction_name(&self) -> Result<Option<String>> {
+        let name = "AGENTS.md".as_ref();
+        match child(self.dir(), name, FILE_READ_ATTRIBUTES, FILE_OPEN, 0, None) {
+            Ok(file) => {
+                check_text_file(&file)?;
+                Ok(Some(
+                    long_name(&file, name)
+                        .map_err(io)?
+                        .into_string()
+                        .map_err(|_| io("Invalid filename"))?,
+                ))
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io(e)),
+        }
+    }
+
+    pub(crate) fn write_instructions(
+        &self,
+        name: &str,
+        before: Option<&str>,
+        after: Option<&str>,
+    ) -> Result<()> {
+        let Some(before) = before else {
+            return Self::install_new(self.dir(), name, after.unwrap());
+        };
+        let mut file =
+            winfs::open_text_exclusive(self.dir(), name.as_ref(), after.is_none()).map_err(io)?;
+        check_text_file(&file)?;
+        if long_name(&file, name.as_ref()).map_err(io)? != std::ffi::OsStr::new(name)
+            || read_text(&file)? != before
+        {
+            return Err(err(
+                "stale_preview",
+                "Instruction file changed; preview again",
+            ));
+        }
+        if let Some(after) = after {
+            super::replace_text(&mut file, before, after)
+        } else {
+            winfs::delete_file(&file).map_err(io)
+        }
     }
 
     pub fn init(&self) -> Result<Node> {

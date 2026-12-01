@@ -97,6 +97,22 @@ Run from the project root, or pass `--project /path/to/project`. ACF does not si
 
 Use `acf <command> -h` for arguments and `acf capabilities --json` for the operations supported by your binary. An agent can use the same CLI; `acf resource skill` shows the bundled instructions without installing a global hook.
 
+### Install or remove project instructions (optional)
+
+`acf on` is short for `acf instructions install`; `acf off` for `acf instructions remove`. These manage an **English instruction block**, not ACF itself. Neither command attaches or detaches a mount, changes source grants, modifies task history, nor proves that a host loaded the file. No mount is required. Node operations never install the block implicitly.
+
+```sh
+acf instructions status --json
+acf on --json                                   # preview only
+acf on --apply <token-from-preview> --yes --json # apply the reviewed change
+acf off --json                                  # preview removal
+acf off --apply <removal-token> --yes --json
+```
+
+Review the path, `change`, `before` and `after` (the block, not the entire file). By default a new install authorizes **no persistence**. Choose a standing instruction explicitly with `acf on --policy private --json` (checkpoints and private candidates) or `--policy shared` (also reviewed, evidence-backed project candidate notes). Keep `--policy` on apply. Repeat installation without a policy to retain the current choice; pass `--policy read-only` to withdraw standing write authorization. These are agent instructions, not access controls. Project approvals, explicit user restrictions and runtime checks still apply. Detailed procedures are bundled in `acf resource skill --json`.
+
+ACF creates `AGENTS.md` if absent, or uses the existing case spelling (for example `agents.md`; not all hosts recognize it). Ambiguous filenames are rejected. It inserts a versioned block before the body, after any UTF-8 BOM and YAML front matter, without reformatting other bytes. Removal deletes a file only when marked as created by ACF and containing nothing but the intact block. Pre-existing empty files and subsequent user content are retained. Repeating either operation is harmless. Status reports `absent`, `installed` or `modified`; an edited or malformed block is not silently replaced. Inspect it manually before retrying. Only bounded (128 KiB), single-link regular UTF-8 text files are supported. Edits to existing files are in place, not crash-atomic; Linux locks are advisory. Avoid simultaneous edits during apply.
+
 ### Update a shared note (Windows only)
 
 Use `memory share-update` to replace the **entire body** of an existing shared candidate. The project needs an active, non-external mount. Use the project-relative long path under `.acf/knowledge/{facts,decisions,experiences,procedures}/` and the note's current `revision`. Only the front matter format emitted by `memory share-new` is supported (LF or CRLF); unfamiliar fields, verified notes, and notes from another node are rejected. The update preserves the title, ID, creation time, node, and candidate status. It does not modify private memory.
@@ -117,7 +133,7 @@ A revision mismatch or a file edit after preview (even without a revision bump) 
 
 | Location | Contents |
 | --- | --- |
-| Project repository | The optional `.acf/node.toml` declaration and Markdown you explicitly share. Existing files such as `AGENTS.md` are left alone. |
+| Project repository | The optional `.acf/node.toml` declaration and Markdown you explicitly share. `AGENTS.md` is left alone unless you explicitly install or remove the managed instruction block. |
 | User data directory | Local mount registrations, private knowledge, task checkpoints, and run records. Each working copy has its own state. |
 | User cache directory | Rebuildable source fingerprints. Clearing the cache does not erase a checkpoint. |
 

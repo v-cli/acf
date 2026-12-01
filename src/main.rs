@@ -75,6 +75,13 @@ enum Command {
     Index(Index),
     /// Read an embedded resource without installing it.
     Resource { name: String },
+    /// Manage the optional English ACF block in project agent instructions.
+    #[command(subcommand)]
+    Instructions(Instructions),
+    /// Short for instructions install; does not attach a mount.
+    On(InstallInstructions),
+    /// Short for instructions remove; does not disable a mount.
+    Off(Apply),
     /// Create a project declaration, attach a local mount, or detach it.
     #[command(subcommand)]
     Node(Node),
@@ -98,6 +105,23 @@ struct Apply {
     apply: Option<String>,
     #[arg(long, requires = "apply")]
     yes: bool,
+}
+#[derive(Args)]
+struct InstallInstructions {
+    /// Standing write authorization (default: retain current policy, or read-only on first install).
+    #[arg(long, value_parser = ["read-only", "private", "shared"])]
+    policy: Option<String>,
+    #[command(flatten)]
+    write: Apply,
+}
+#[derive(Subcommand)]
+enum Instructions {
+    /// Preview or install the managed instructions, preserving other content.
+    Install(InstallInstructions),
+    /// Preview or remove the managed instructions without changing grants or records.
+    Remove(Apply),
+    /// Check the instruction file and its policy without changing it.
+    Status,
 }
 #[derive(Subcommand)]
 enum Node {
@@ -302,6 +326,11 @@ fn capabilities() -> Value {
         ("resource", "none"),
         ("status", "none"),
         ("inspect", "none"),
+        ("instructions status", "none"),
+        ("instructions install", "project"),
+        ("instructions remove", "project"),
+        ("on", "project"),
+        ("off", "project"),
         ("index status", "none"),
         ("index refresh", "cache"),
         ("memory search", "none"),
@@ -326,6 +355,10 @@ fn capabilities() -> Value {
         ("run list", "none"),
     ];
     let preview_apply = [
+        "instructions install",
+        "instructions remove",
+        "on",
+        "off",
         "node init",
         "node attach",
         "node detach",
@@ -354,6 +387,13 @@ fn dispatch(cli: Cli) -> Result<Value> {
     match cli.command {
         Command::Status => a.status(),
         Command::Inspect => a.inspect(),
+        Command::Instructions(Instructions::Status) => a.instructions_status(),
+        Command::On(i) | Command::Instructions(Instructions::Install(i)) => {
+            a.instructions_change(true, i.policy.as_deref(), i.write.apply.as_deref())
+        }
+        Command::Off(w) | Command::Instructions(Instructions::Remove(w)) => {
+            a.instructions_change(false, None, w.apply.as_deref())
+        }
         Command::Index(Index::Status) => a.index(false),
         Command::Index(Index::Refresh { yes }) => {
             confirm(yes)?;
@@ -488,8 +528,12 @@ fn main() -> ExitCode {
         Err(e) => {
             let c = match e.code {
                 "invalid_input" | "invalid_arguments" | "invalid_name" | "invalid_path" => 2,
-                "revision_conflict" | "mount_conflict" | "node_conflict" | "name_conflict"
-                | "stale_preview" => 3,
+                "revision_conflict"
+                | "mount_conflict"
+                | "node_conflict"
+                | "name_conflict"
+                | "stale_preview"
+                | "instructions_conflict" => 3,
                 "approval_required" | "not_granted" | "budget_blocked" | "required_unavailable" => {
                     4
                 }

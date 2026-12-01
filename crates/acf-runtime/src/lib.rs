@@ -3,6 +3,7 @@
 compile_error!("ACF supports Linux and Windows");
 mod export;
 mod index;
+mod instructions;
 mod memory;
 mod project;
 mod routes;
