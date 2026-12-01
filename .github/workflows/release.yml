@@ -1,0 +1,129 @@
+name: ACF portable release candidate
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: '1.100.0'
+
+jobs:
+  metadata:
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - id: check
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          args=()
+          if [[ $GITHUB_EVENT_NAME == push ]]; then args=(--tag "$REF_NAME"); fi
+          version=$(python3 scripts/release.py version "${args[@]}")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: metadata
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.metadata.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - shell: bash
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$TARGET"
+          cargo test --workspace --locked --target "$TARGET"
+          cargo build --release --locked --target "$TARGET" -p acf --bin acf
+          python scripts/release.py package "$TARGET"
+      - name: Install from the tarball and exercise the installed binary
+        if: runner.os == 'Linux'
+        run: |
+          work=$(mktemp -d)
+          tar xzf "dist/acf-$VERSION-$TARGET.tar.gz" -C "$work"
+          sh "$work/install.sh" "$work/installed"
+          if sh "$work/install.sh" "$work/installed"; then exit 1; fi
+          bash scripts/smoke-installed.sh "$work/installed/acf"
+      - name: Install from the ZIP and exercise the installed binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'acf smoke'
+          Expand-Archive -LiteralPath "dist/acf-$env:VERSION-$env:TARGET.zip" -DestinationPath $work
+          $dest = Join-Path $work 'installed'
+          & "$work/install.ps1" -InstallDir $dest
+          $refused = $false
+          try { & "$work/install.ps1" -InstallDir $dest } catch { $refused = $true }
+          if (-not $refused) { throw 'Overwrote existing installation' }
+          Set-Location $work
+          $cap = & "$dest/acf.exe" capabilities --json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or !$cap.ok -or $cap.toolVersion -ne $env:VERSION -or $cap.data.network -ne $false) { throw 'Bad capabilities' }
+          $skill = & "$dest/acf.exe" resource skill --json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or !$skill.ok -or !$skill.data.content) { throw 'Missing embedded skill' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: archive-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  inventory:
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: archive-*
+          merge-multiple: true
+          path: dist
+      - run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          python3 scripts/release.py inventory --commit "$(git rev-parse HEAD)"
+          (cd dist && sha256sum --check SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-candidate
+          path: dist/*
+          if-no-files-found: error
+
+  draft:
+    if: github.event_name == 'push'
+    needs: inventory
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-candidate
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          (cd dist && sha256sum --check SHA256SUMS)
+          flags=()
+          if [[ ${TAG%%+*} == *-* ]]; then flags=(--prerelease); fi
+          gh release create "$TAG" --verify-tag --draft "${flags[@]}" --title "ACF $TAG" \
+            --notes 'Unsigned candidate for installation testing. Not an automatic update source.' dist/*
