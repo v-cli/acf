@@ -78,9 +78,31 @@ fn human_help_is_not_an_argument_error() {
 
 #[test]
 fn capabilities_report_the_build_platform() {
+    let s = Sandbox::new();
+    let caps = s.call(&["capabilities"], 0);
+    assert_eq!(caps["platform"], std::env::consts::OS);
+    let command = caps["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["name"] == "memory share-update");
+    assert_eq!(command.is_some(), cfg!(windows));
+    if let Some(command) = command {
+        assert_eq!(command["writeScope"], "project");
+        assert_eq!(command["readOnly"], false);
+    }
     assert_eq!(
-        Sandbox::new().call(&["capabilities"], 0)["platform"],
-        std::env::consts::OS
+        caps["previewApply"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "memory share-update"),
+        cfg!(windows)
+    );
+    #[cfg(not(windows))]
+    assert_eq!(
+        s.call(&["memory", "share-update"], 2)["code"],
+        "invalid_arguments"
     );
 }
 #[test]
@@ -508,6 +530,133 @@ fn rejects_unsafe_inputs_and_never_takes_over() {
         "belongs to another tool"
     );
     assert!(!s.dir.path().join("data").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_shared_update_requires_exact_preview_and_revision() {
+    let s = Sandbox::new();
+    let node = s.apply(&["node", "init"]);
+    s.apply(&["node", "attach"]);
+    let original_body = "A longer original body that must be completely removed.";
+    let doc = s.apply(&[
+        "memory",
+        "share-new",
+        "--kind",
+        "fact",
+        "--title",
+        "Quoted: \"UTC\"",
+        "--keywords",
+        "TimeZone",
+        "--body",
+        original_body,
+    ]);
+    let path = doc["path"].as_str().unwrap();
+    let file = s.project.join(path);
+    let original = fs::read_to_string(&file).unwrap();
+    let body = "New body.\n\nFull replacement.";
+    let args = [
+        "memory",
+        "share-update",
+        "--path",
+        path,
+        "--expected",
+        "1",
+        "--body",
+        body,
+    ];
+    let preview = s.call(&args, 0);
+    let details = &preview["details"];
+    assert_eq!(details["update"], path);
+    assert_eq!(details["expected"], 1);
+    assert_eq!(details["revision"], 2);
+    assert_eq!(details["before"], original_body);
+    assert_eq!(details["after"], body);
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+    let mut apply = args.to_vec();
+    apply.extend([
+        "--apply",
+        preview["preview_token"].as_str().unwrap(),
+        "--yes",
+    ]);
+    let mut altered = apply.clone();
+    altered[7] = "Unreviewed replacement";
+    assert_eq!(s.call(&altered, 3)["code"], "stale_preview");
+    let edited = original.replace(original_body, "Manual change with the same revision.");
+    s.file(path, &edited);
+    assert_eq!(s.call(&apply, 3)["code"], "stale_preview");
+    assert_eq!(fs::read_to_string(&file).unwrap(), edited);
+
+    let updated = s.apply(&args);
+    assert_eq!(updated["revision"], 2);
+    assert_eq!(updated["id"], doc["id"]);
+    assert_eq!(updated["path"], path);
+    let written = fs::read_to_string(&file).unwrap();
+    let (header, written_body) = written.split_once("\n---\n\n").unwrap();
+    assert_eq!(written_body, format!("{body}\n"));
+    let fixed_fields = |header: &str| {
+        header
+            .lines()
+            .filter(|line| !line.starts_with("updated_at: ") && !line.starts_with("revision: "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(
+        fixed_fields(header),
+        fixed_fields(original.split_once("\n---\n\n").unwrap().0)
+    );
+    assert_eq!(s.call(&apply, 3)["code"], "revision_conflict");
+    assert_eq!(fs::read_to_string(&file).unwrap(), written);
+
+    let check = |p: &str, code| {
+        s.call(
+            &[
+                "memory",
+                "share-update",
+                "--path",
+                p,
+                "--expected",
+                "2",
+                "--body",
+                "Replacement",
+            ],
+            code,
+        )
+    };
+    assert_eq!(check("../escape.md", 2)["code"], "invalid_path");
+    assert_eq!(check("README.md", 2)["code"], "invalid_path");
+    assert_eq!(
+        check(".acf/knowledge/facts/nested/note.md", 2)["code"],
+        "invalid_path"
+    );
+    let plain = ".acf/knowledge/facts/plain.md";
+    s.file(plain, "Ordinary Markdown");
+    assert_eq!(check(plain, 1)["code"], "unsupported_note");
+    for bad in [
+        written.replace("status: candidate", "status: verified"),
+        written.replace("sources: []", "extra: preserve me\nsources: []"),
+    ] {
+        s.file(path, &bad);
+        assert_eq!(check(path, 1)["code"], "unsupported_note");
+        assert_eq!(fs::read_to_string(&file).unwrap(), bad);
+    }
+    let foreign = written.replace(
+        node["node"]["node_id"].as_str().unwrap(),
+        "00000000-0000-0000-0000-000000000001",
+    );
+    s.file(path, &foreign);
+    assert_eq!(check(path, 4)["code"], "not_granted");
+    assert_eq!(fs::read_to_string(&file).unwrap(), foreign);
+    s.file(path, &written);
+    fs::hard_link(&file, s.project.join("alias.md")).unwrap();
+    assert_eq!(check(path, 1)["code"], "source_unavailable");
+
+    s.apply(&["node", "detach"]);
+    assert_eq!(check(path, 1)["code"], "not_attached");
+    let external = Sandbox::new();
+    external.apply(&["node", "attach", "--external"]);
+    assert_eq!(external.call(&args, 4)["code"], "not_granted");
+    assert!(!external.project.join(".acf").exists());
 }
 
 #[cfg(windows)]

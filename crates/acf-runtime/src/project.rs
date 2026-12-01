@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::{io::Read, path::Path};
 use uuid::Uuid;
 
-const LIMIT: usize = 128 * 1024;
+pub(crate) const LIMIT: usize = 128 * 1024;
 fn io(e: impl std::fmt::Display) -> acf_core::Error {
     err("filesystem", format!("Project I/O: {e}"))
 }
@@ -25,6 +25,17 @@ fn io(e: impl std::fmt::Display) -> acf_core::Error {
 pub struct Node {
     pub schema_version: u32,
     pub node_id: Uuid,
+}
+
+impl Node {
+    fn parse(text: &str) -> Result<Self> {
+        let node: Self =
+            toml::from_str(text).map_err(|_| err("node_conflict", "Unknown node format"))?;
+        if node.schema_version != 1 {
+            return Err(err("incompatible", "Unsupported node schema"));
+        }
+        Ok(node)
+    }
 }
 
 impl Project {
@@ -38,12 +49,7 @@ impl Project {
                 "Existing .acf is not a readable Rust node; refusing takeover",
             )
         })?;
-        let node: Node =
-            toml::from_str(&text).map_err(|_| err("node_conflict", "Unknown node format"))?;
-        if node.schema_version != 1 {
-            return Err(err("incompatible", "Unsupported node schema"));
-        }
-        Ok(Some(node))
+        Node::parse(&text).map(Some)
     }
 
     pub fn source(&self, path: &str) -> Result<(String, Evidence)> {

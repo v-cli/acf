@@ -210,6 +210,31 @@ pub fn temp_file(parent: &File, name: &OsStr) -> io::Result<File> {
     )
 }
 
+pub fn open_note_exclusive(parent: &File, name: &OsStr) -> io::Result<File> {
+    open_child(
+        parent,
+        name,
+        FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+        FILE_OPEN,
+        FILE_NON_DIRECTORY_FILE,
+        None,
+        0,
+    )
+}
+
+// Keep the node declaration readable but deny writes and deletes during commit.
+pub fn read_locked(parent: &File, name: &OsStr) -> io::Result<File> {
+    open_child(
+        parent,
+        name,
+        FILE_GENERIC_READ,
+        FILE_OPEN,
+        FILE_NON_DIRECTORY_FILE,
+        None,
+        FILE_SHARE_READ,
+    )
+}
+
 // A rollback journal may legitimately disappear while its ACL is inspected.
 pub fn sidecar(parent: &File, name: &OsStr) -> io::Result<File> {
     open_child(

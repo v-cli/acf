@@ -97,6 +97,22 @@ Run from the project root, or pass `--project /path/to/project`. ACF does not si
 
 Use `acf <command> -h` for arguments and `acf capabilities --json` for the operations supported by your binary. An agent can use the same CLI; `acf resource skill` shows the bundled instructions without installing a global hook.
 
+### Update a shared note (Windows only)
+
+Use `memory share-update` to replace the **entire body** of an existing shared candidate. The project needs an active, non-external mount. Use the project-relative long path under `.acf/knowledge/{facts,decisions,experiences,procedures}/` and the note's current `revision`. Only the front matter format emitted by `memory share-new` is supported (LF or CRLF); unfamiliar fields, verified notes, and notes from another node are rejected. The update preserves the title, ID, creation time, node, and candidate status. It does not modify private memory.
+
+```powershell
+$note = '.acf/knowledge/facts/<existing-file>.md'
+$argsForNote = @('memory', 'share-update', '--path', $note, '--expected', '1', '--body', 'The complete replacement body.')
+$preview = acf @argsForNote --json | ConvertFrom-Json
+if (-not $preview.ok) { throw $preview.error.message }
+$preview.data.details | Format-List update, expected, revision, before, after
+# Apply only after reviewing the path and both complete bodies.
+acf @argsForNote --apply $preview.data.preview_token --yes --json
+```
+
+A revision mismatch or a file edit after preview (even without a revision bump) prevents the update. Re-read the file, merge the text you want to keep, and preview again. ACF checks the file and re-compares its original contents under an exclusive handle before writing. It tries to restore the original if writing or syncing fails. The update is in place, **not atomic** across a process crash or power loss.
+
 ## Where the data lives
 
 | Location | Contents |
@@ -118,7 +134,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 scripts/smoke-installed.sh "$(command -v acf)"
 ```
 
-This release supports a single project at a time. The Windows target is Windows 10 version 1803 or later and Windows 11. Project and storage paths must be on local fixed NTFS drives, without network shares, reparse points (including junctions and symlinks), or case-sensitive directories. Use `/` and long file names for project-relative source grants.
+This release supports a single project at a time. The Windows target is Windows 10 version 1803 or later and Windows 11. Project and storage paths must be on local fixed NTFS drives, without network shares, reparse points (including junctions and symlinks), or case-sensitive directories. Use `/` and long file names for project-relative source grants. Alpha.1 Windows mount identities are recognized on read when their volume and directory IDs still match. This does not rewrite the registry, reset grants, or create another mount.
 
 ACF does not listen to conversations, synchronize memory across projects, or provide a full backup and restore workflow. Keep independent backups of important records.
 

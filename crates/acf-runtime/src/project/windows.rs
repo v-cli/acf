@@ -6,7 +6,7 @@ use acf_core::{Result, err};
 use std::{
     env,
     fs::File,
-    io::{ErrorKind, Write},
+    io::{ErrorKind, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
 };
 use uuid::Uuid;
@@ -119,14 +119,7 @@ impl Project {
                     None,
                 )
                 .map_err(io)?;
-                let m = info(&file).map_err(io)?;
-                let size = (u64::from(m.nFileSizeHigh) << 32) | u64::from(m.nFileSizeLow);
-                if !winfs::is_regular(&m) || m.nNumberOfLinks != 1 || size > LIMIT as u64 {
-                    return Err(err(
-                        "source_unavailable",
-                        "Source is not a bounded regular file",
-                    ));
-                }
+                check_text_file(&file)?;
                 actual.push(long_name(&file, part.as_ref()).map_err(io)?);
                 if source && path != crate::routes::PATH {
                     // The authorization rules apply to the actual spelling too.
@@ -151,6 +144,67 @@ impl Project {
             parent = dirs.last().unwrap();
         }
         Err(err("invalid_path", "Empty path"))
+    }
+
+    pub(crate) fn replace_shared_note(
+        &self,
+        folder: &str,
+        name: &str,
+        node_id: Uuid,
+        before: &str,
+        after: &str,
+    ) -> Result<()> {
+        let open_dir = |parent, name: &str| {
+            let dir = child(
+                parent,
+                name.as_ref(),
+                DIR_ACCESS,
+                FILE_OPEN,
+                FILE_DIRECTORY_FILE,
+                None,
+            )
+            .map_err(io)?;
+            check_dir(&dir).map_err(io)?;
+            long_name(&dir, name.as_ref()).map_err(io)?;
+            Ok::<_, acf_core::Error>(dir)
+        };
+        let acf = open_dir(self.dir(), ".acf")?;
+        let declaration = winfs::read_locked(&acf, "node.toml".as_ref()).map_err(io)?;
+        check_text_file(&declaration)?;
+        long_name(&declaration, "node.toml".as_ref()).map_err(io)?;
+        if Node::parse(&read_text(&declaration)?)?.node_id != node_id {
+            return Err(err("mount_conflict", "Node declaration changed"));
+        }
+        let knowledge = open_dir(&acf, "knowledge")?;
+        let parent = open_dir(&knowledge, folder)?;
+        let mut file = winfs::open_note_exclusive(&parent, name.as_ref()).map_err(io)?;
+        check_text_file(&file)?;
+        let actual = long_name(&file, name.as_ref()).map_err(io)?;
+        validate_path(&format!(
+            ".acf/knowledge/{folder}/{}",
+            actual.to_str().unwrap()
+        ))?;
+        if read_text(&file)? != before {
+            return Err(err("stale_preview", "Shared note changed; preview again"));
+        }
+        check_text_file(&file)?;
+        let write = |file: &mut File, text: &str| {
+            file.seek(SeekFrom::Start(0))?;
+            file.write_all(text.as_bytes())?;
+            file.set_len(text.len() as u64)?;
+            file.sync_all()
+        };
+        // Keep the same exclusive handle for comparison, writing, and recovery.
+        // This cannot make an in-place edit atomic across a crash.
+        if let Err(e) = write(&mut file, after) {
+            return Err(match write(&mut file, before) {
+                Ok(()) => io(format!("Shared note write failed; original restored: {e}")),
+                Err(restore) => io(format!(
+                    "Shared note write failed: {e}; could not restore original: {restore}"
+                )),
+            });
+        }
+        Ok(())
     }
 
     pub fn name_taken(&self, area: &str, folder: &str, name: &str) -> Result<bool> {
@@ -277,6 +331,18 @@ impl Project {
     }
 }
 
+fn check_text_file(file: &File) -> Result<()> {
+    let m = info(file).map_err(io)?;
+    let size = (u64::from(m.nFileSizeHigh) << 32) | u64::from(m.nFileSizeLow);
+    if !winfs::is_regular(&m) || m.nNumberOfLinks != 1 || size > LIMIT as u64 {
+        return Err(err(
+            "source_unavailable",
+            "Source is not a bounded regular file",
+        ));
+    }
+    Ok(())
+}
+
 fn entry_exists(dir: &File, name: &str) -> Result<bool> {
     match child(dir, name.as_ref(), FILE_READ_ATTRIBUTES, FILE_OPEN, 0, None) {
         Ok(_) => Ok(true),
@@ -294,6 +360,26 @@ fn new_file(dir: &File, name: &str) -> Result<File> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn replace_rechecks_contents_and_requires_exclusive_access() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = Project::open(tmp.path()).unwrap();
+        let node = p.init().unwrap().node_id;
+        p.publish("knowledge", "facts", "Report.md", "original")
+            .unwrap();
+        let path = tmp.path().join(".acf/knowledge/facts/Report.md");
+        let before = fs::read_to_string(&path).unwrap();
+        fs::write(&path, "concurrent edit").unwrap();
+        let replace = |expected| p.replace_shared_note("facts", "Report.md", node, expected, "new");
+        assert_eq!(replace(&before).unwrap_err().code, "stale_preview");
+        let reader = File::open(&path).unwrap();
+        assert_eq!(replace("concurrent edit").unwrap_err().code, "filesystem");
+        drop(reader);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "concurrent edit");
+        replace("concurrent edit").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+    }
 
     #[test]
     fn publish_never_replaces_a_case_variant() {

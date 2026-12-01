@@ -6,6 +6,8 @@ mod index;
 mod memory;
 mod project;
 mod routes;
+#[cfg(any(windows, test))]
+mod shared_update;
 mod storage;
 #[cfg(windows)]
 mod winfs;

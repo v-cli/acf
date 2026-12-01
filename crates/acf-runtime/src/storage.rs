@@ -233,6 +233,59 @@ pub struct Mount {
     pub grants: Vec<Grant>,
     pub identity: String,
 }
+// Alpha.1 used fixed-width hex for the same NTFS identifiers. Normalize only
+// on read; all callers still compare both the identity and (where applicable) the node.
+#[cfg(any(windows, test))]
+fn normalize_windows_identity(identity: String) -> String {
+    let Some((volume, index)) = identity
+        .strip_prefix("win:")
+        .and_then(|s| s.split_once(':'))
+    else {
+        return identity;
+    };
+    if volume.len() == 8
+        && index.len() == 16
+        && volume
+            .bytes()
+            .chain(index.bytes())
+            .all(|b| b.is_ascii_hexdigit())
+        && let (Ok(volume), Ok(index)) = (
+            u32::from_str_radix(volume, 16),
+            u64::from_str_radix(index, 16),
+        )
+    {
+        return format!("{volume}:{index}");
+    }
+    identity
+}
+
+#[cfg(test)]
+#[test]
+fn windows_identity_normalization_is_strict() {
+    for (old, new) in [
+        ("win:0000ABcd:000000010000000a", "43981:4294967306"),
+        (
+            "win:ffffffff:FFFFFFFFFFFFFFFF",
+            "4294967295:18446744073709551615",
+        ),
+        ("win:00000000:0000000000000000", "0:0"),
+    ] {
+        assert_eq!(normalize_windows_identity(old.into()), new);
+    }
+    for raw in [
+        "43981:4294967306",
+        "win:123:0000000000000001",
+        "win:00000000:000000000000001",
+        "win:00000000:00000000000000001",
+        "win:+0000001:0000000000000001",
+        "win:00000000:000000000000000g",
+        "win:00000000:0000000000000001:1",
+        "win:00000000:0000000000000001 ",
+    ] {
+        assert_eq!(normalize_windows_identity(raw.into()), raw);
+    }
+}
+
 pub fn mount(c: &SqlConnection, p: &Project) -> Result<Option<Mount>> {
     let row = c
         .query_row(
@@ -245,7 +298,7 @@ pub fn mount(c: &SqlConnection, p: &Project) -> Result<Option<Mount>> {
                     r.get(2)?,
                     r.get(3)?,
                     r.get::<_, String>(4)?,
-                    r.get(5)?,
+                    r.get::<_, String>(5)?,
                 ))
             },
         )
@@ -260,11 +313,63 @@ pub fn mount(c: &SqlConnection, p: &Project) -> Result<Option<Mount>> {
             external,
             active,
             grants: serde_json::from_str(&g).map_err(io)?,
+            #[cfg(windows)]
+            identity: normalize_windows_identity(identity),
+            #[cfg(not(windows))]
             identity,
         })
     })
     .transpose()
 }
+#[cfg(windows)]
+#[test]
+fn registry_reads_legacy_identity_without_rewriting_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = Project::open(tmp.path()).unwrap();
+    let c = SqlConnection::open_in_memory().unwrap();
+    c.execute_batch(REGISTRY).unwrap();
+    let (volume, index) = p.identity.split_once(':').unwrap();
+    let volume: u32 = volume.parse().unwrap();
+    let index: u64 = index.parse().unwrap();
+    let scope = Scope {
+        node_id: Uuid::new_v4(),
+        mount_id: Uuid::new_v4(),
+    };
+    let grant = Grant {
+        path: "README.md".into(),
+        required: true,
+    };
+    let put_identity = |identity: &str| {
+        c.execute(
+            "INSERT OR REPLACE INTO mounts VALUES (?1,?2,?3,?4,0,1,?5)",
+            params![
+                p.root.to_str(),
+                identity,
+                scope.node_id.to_string(),
+                scope.mount_id.to_string(),
+                serde_json::to_string(&[&grant]).unwrap(),
+            ],
+        )
+        .unwrap();
+    };
+    let legacy = format!("win:{volume:08x}:{index:016x}");
+    put_identity(&legacy);
+    let m = mount(&c, &p).unwrap().unwrap();
+    assert_eq!(m.identity, p.identity);
+    assert_eq!(m.scope.mount_id, scope.mount_id);
+    assert_eq!(m.scope.node_id, scope.node_id);
+    assert!(m.active && m.grants[0].required);
+    assert_eq!(m.grants[0].path, grant.path);
+    let saved: String = c
+        .query_row("SELECT identity FROM mounts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(saved, legacy);
+    put_identity(&format!("win:{volume:08x}:{:016x}", index ^ 1));
+    assert_ne!(mount(&c, &p).unwrap().unwrap().identity, p.identity);
+    put_identity(&format!("{legacy} "));
+    assert_ne!(mount(&c, &p).unwrap().unwrap().identity, p.identity);
+}
+
 pub fn register(c: &SqlConnection, p: &Project, m: &Mount) -> Result<()> {
     c.execute("INSERT INTO mounts VALUES (?1,?2,?3,?4,?5,1,?6) ON CONFLICT(path) DO UPDATE SET active=1, grants=excluded.grants",params![p.root.to_str(),p.identity,m.scope.node_id.to_string(),m.scope.mount_id.to_string(),m.external,serde_json::to_string(&m.grants).map_err(io)?]).map_err(db)?;
     Ok(())

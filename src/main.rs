@@ -84,7 +84,7 @@ enum Command {
     /// Save checkpoints and resume tasks against current project sources.
     #[command(subcommand)]
     Task(Task),
-    /// Manage private knowledge or create a shared Markdown note.
+    /// Manage private knowledge or shared Markdown notes.
     #[command(subcommand)]
     Memory(Memory),
     /// Record task outcomes and export reviewed summaries.
@@ -237,6 +237,21 @@ enum Memory {
         #[command(flatten)]
         write: Apply,
     },
+    /// Preview or replace the full body of an existing shared candidate note.
+    #[cfg(windows)]
+    ShareUpdate {
+        /// Project-relative path to the existing shared note.
+        #[arg(long)]
+        path: String,
+        /// Current revision of the note.
+        #[arg(long)]
+        expected: u64,
+        /// Complete replacement body, not a patch or an append.
+        #[arg(long)]
+        body: String,
+        #[command(flatten)]
+        write: Apply,
+    },
     /// Read one private memory and check its evidence.
     Show { id: Uuid },
     /// List private memories for this mount.
@@ -301,6 +316,8 @@ fn capabilities() -> Value {
         ("task list", "none"),
         ("memory add", "local"),
         ("memory share-new", "project"),
+        #[cfg(windows)]
+        ("memory share-update", "project"),
         ("memory show", "none"),
         ("memory list", "none"),
         ("run record", "local"),
@@ -308,7 +325,16 @@ fn capabilities() -> Value {
         ("run show", "none"),
         ("run list", "none"),
     ];
-    json!({"platform":std::env::consts::OS,"commands":names.iter().map(|(name,w)|json!({"name":name,"writeScope":w,"readOnly":*w=="none"})).collect::<Vec<_>>(),"previewApply":["node init","node attach","node detach","memory share-new","run export"],"retrieval":"bounded-direct","storage":"sqlite-delete-journal","host":"explicit-cli-tool-call","injectionReceipts":false,"network":false,"executesProjectCode":false,"resources":RESOURCES.iter().map(|r|r.0).collect::<Vec<_>>()})
+    let preview_apply = [
+        "node init",
+        "node attach",
+        "node detach",
+        "memory share-new",
+        #[cfg(windows)]
+        "memory share-update",
+        "run export",
+    ];
+    json!({"platform":std::env::consts::OS,"commands":names.iter().map(|(name,w)|json!({"name":name,"writeScope":w,"readOnly":*w=="none"})).collect::<Vec<_>>(),"previewApply":preview_apply,"retrieval":"bounded-direct","storage":"sqlite-delete-journal","host":"explicit-cli-tool-call","injectionReceipts":false,"network":false,"executesProjectCode":false,"resources":RESOURCES.iter().map(|r|r.0).collect::<Vec<_>>()})
 }
 fn dispatch(cli: Cli) -> Result<Value> {
     match &cli.command {
@@ -397,6 +423,13 @@ fn dispatch(cli: Cli) -> Result<Value> {
             &keywords,
             write.apply.as_deref(),
         ),
+        #[cfg(windows)]
+        Command::Memory(Memory::ShareUpdate {
+            path,
+            expected,
+            body,
+            write,
+        }) => a.share_update(&path, expected, &body, write.apply.as_deref()),
         Command::Memory(Memory::Show { id }) => a.read_record("memory", id),
         Command::Memory(Memory::List) => a.list("memory"),
         Command::Run(Run::Export {
