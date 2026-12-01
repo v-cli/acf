@@ -8,9 +8,17 @@ For example, if a task stopped just before a release, the next session can recov
 
 ## Portable release candidates (maintainer pilot)
 
-The **ACF portable release candidate** workflow builds separate x86_64 Linux GNU (Ubuntu 22.04 runner) and native Windows MSVC archives. Use **Actions → Run workflow** in the ACF repository for a rehearsal: download and unzip its `release-candidate` artifact. No Release is created for a manual run. A pushed `v<version>` tag matching `python scripts/release.py version` instead creates a **draft** only after both platforms pass. Protect release tags in repository settings. The workflow does not publish crates or maintain an update channel.
+The **ACF portable release candidate** workflow builds separate x86_64 Linux GNU (Ubuntu 22.04 runner) and native Windows MSVC archives. Use **Actions → Run workflow** in the ACF repository for a rehearsal: download and unzip its `release-candidate` artifact. No Release is created for a manual run. A pushed `v<version>` tag matching `python scripts/release.py version` instead creates a **draft** only after both platforms pass. Protect `main`, release tags and workflow changes in repository settings: anyone able to change the trusted workflow on an accepted ref can affect what it signs. The workflow does not publish crates or maintain an update channel.
 
-For testing, use a candidate from a trusted build. Compare your platform archive's SHA-256 with its entry in `SHA256SUMS` (`sha256sum` on Linux, `Get-FileHash -Algorithm SHA256` on Windows). These checks detect corruption; **the pilot artifacts and metadata are unsigned**. Do not treat the checksums as proof of origin or promote these drafts to an automatic update source.
+**Verify before extracting the platform archive or running either installer.** Download `release.json`, its `release.json.sigstore.json` provenance bundle, and the matching archive to a fresh private directory. From a **separately trusted checkout** (not the download), use Python 3 and a trusted GitHub CLI with `gh attestation verify` support. Obtain the expected Cargo version and **full commit SHA independently** from the intended tag or Actions run, never from the files you just downloaded. For example, on Linux:
+
+```sh
+python3 scripts/verify_release.py /path/to/download --version "$VERSION" --commit "$COMMIT" --target x86_64-unknown-linux-gnu
+```
+
+For Windows select `x86_64-pc-windows-msvc`; omit `--target` to check both archives. For a manual **main-branch rehearsal only**, add `--rehearsal` using the version at that run's `headSha`. Never retry a failed tag verification in rehearsal mode. Verification requires a successful GitHub/Sigstore attestation for the exact ACF workflow, source ref and commit on a GitHub-hosted runner, followed by size and SHA-256 checks against the signed manifest. A nonzero exit means **do not install**. Use the unchanged verified archive. Older unsigned pilot artifacts are intentionally rejected.
+
+This scheme trusts GitHub Actions OIDC and Sigstore's trust roots, not a public key shipped alongside the download. GitHub CLI may need network access to refresh trusted verification material. `SHA256SUMS` alone proves neither identity nor provenance. This is not OS-level executable signing, an assertion that a release is the latest, or authorization to auto-install. No long-lived release secret is required.
 
 Extract the matching `.tar.gz` or `.zip` to a fresh directory. From that directory run one of the following; neither installer needs Cargo, network access or administrator rights:
 
