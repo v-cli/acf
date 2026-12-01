@@ -13,6 +13,11 @@ Finish the authorized deliverable, not just the plan. Make and verify low-risk, 
 - Reuse an active mount. Creating a declaration, attaching again, changing mode or replacing grants needs explicit approval. Inspect and preview first; explain the target, then apply the exact approved token with `--apply <token> --yes`. Attach replaces the entire grant list: retain previously approved sources and rules. Never bypass an identity conflict or extend test authorization to production.
 - With a task ID, use `acf task resume <id> --json`. Without one, list tasks only when resuming; match the current goal and check the original sources. Do not overwrite ambiguous candidates. For a new task, use `acf context build --goal "<goal>" --json`, optionally with an authorized `--path`. `acf memory search "<term>" --include-candidates --json` can surface leads, not verified facts. Use ordinary project tools within their own permissions. Publishing a note grants no new read access.
 
+## Name new project documents
+
+- For a new Markdown document anywhere under the project's `docs/` or `.docs/`, run `acf doc name --keywords <PascalCase> --json` and use `data.filename` in the chosen directory. This uses the shared-knowledge format `<reverse-date>-<Keywords>[-<collision-key>]-<created-date>.md` and today's UTC date. Use meaningful ASCII keywords; the heading and body can use the project language.
+- The command only returns a name. Check the destination for existing names, including case-only matches. Update an existing document if it is the same work. For a distinct document, refine the keywords or retry with `--collision-key <short-lowercase-alphanumeric-key>`; never overwrite a collision. Keep existing filenames on edits and preserve required stable names such as `README.md` and `overview.md`. Naming does not grant permission to write or publish.
+
 ## Finish substantive work
 
 The skill itself grants no write authorization. Respect the user's current request, project rules and the installed write scope. An explicit request not to save or publish takes precedence. Do not store secrets, personal data or full conversations.

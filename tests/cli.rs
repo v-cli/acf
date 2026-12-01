@@ -77,6 +77,85 @@ fn human_help_is_not_an_argument_error() {
 }
 
 #[test]
+fn document_names_use_the_shared_format_without_writing() {
+    let s = Sandbox::new();
+    for dir in ["docs", ".docs"] {
+        fs::create_dir(s.project.join(dir)).unwrap();
+        s.file(&format!("{dir}/overview.md"), "existing content");
+    }
+    let caps = s.call(&["capabilities"], 0);
+    assert!(caps["commands"].as_array().unwrap().iter().any(|cmd| {
+        cmd["name"] == "doc name" && cmd["readOnly"] == true && cmd["writeScope"] == "none"
+    }));
+    let name = |date, collision| {
+        let mut args = vec![
+            "doc",
+            "name",
+            "--keywords",
+            "NameRules",
+            "--created-date",
+            date,
+        ];
+        if let Some(key) = collision {
+            args.extend(["--collision-key", key]);
+        }
+        s.call(&args, 0)["filename"].as_str().unwrap().to_owned()
+    };
+    let older = name("20261114", None);
+    assert_eq!(older, "79738885-NameRules-20261114.md");
+    assert!(name("20261115", None) < older);
+    assert_eq!(
+        name("20261114", Some("k7m2q9")),
+        "79738885-NameRules-k7m2q9-20261114.md"
+    );
+    let utc_date = || chrono::Utc::now().format("%Y%m%d").to_string();
+    let before = utc_date();
+    let current = s.call(&["doc", "name", "--keywords", "NameRules"], 0);
+    let date = current["created_date"].as_str().unwrap();
+    assert!(date == before || date == utc_date()); // Allow a call across UTC midnight.
+    assert_eq!(current["filename"], name(date, None));
+    for dir in ["docs", ".docs"] {
+        assert_eq!(fs::read_dir(s.project.join(dir)).unwrap().count(), 1);
+        assert_eq!(
+            fs::read(s.project.join(dir).join("overview.md")).unwrap(),
+            b"existing content"
+        );
+    }
+    assert_eq!(fs::read_dir(&s.project).unwrap().count(), 2);
+    assert!(!s.dir.path().join("data").exists());
+    assert!(!s.dir.path().join("cache").exists());
+}
+
+#[test]
+fn document_names_reject_invalid_parts() {
+    let s = Sandbox::new();
+    for (keywords, date, collision) in [
+        ("../NameRules", "20261114", "k1"),
+        ("NameRules", "20260229", "k1"),
+        ("NameRules", "2026-11-14", "k1"),
+        ("NameRules", "00000101", "k1"),
+        ("NameRules", "20261114", "X/"),
+    ] {
+        assert_eq!(
+            s.call(
+                &[
+                    "doc",
+                    "name",
+                    "--keywords",
+                    keywords,
+                    "--created-date",
+                    date,
+                    "--collision-key",
+                    collision
+                ],
+                2
+            )["code"],
+            "invalid_name"
+        );
+    }
+}
+
+#[test]
 fn instructions_preview_scope_and_lifecycle() {
     let s = Sandbox::new();
     let path = s.project.join("AGENTS.md");
@@ -92,8 +171,29 @@ fn instructions_preview_scope_and_lifecycle() {
         "stale_preview"
     );
     s.call(&["instructions", "install", "--apply", token, "--yes"], 0);
-    assert!(fs::read_to_string(&path).unwrap().is_ascii());
+    let block = fs::read_to_string(&path).unwrap();
+    assert!(block.is_ascii());
+    assert_eq!(preview["details"]["after"], block);
+    for rule in [
+        "### New Markdown filenames",
+        "`docs/` or `.docs/`",
+        "`.acf/knowledge/`",
+        "<reverse-date>-<PascalCaseKeywords>[-<collision-key>]-<YYYYMMDD>.md",
+        "99999999 - YYYYMMDD",
+        "79738885-NameRules-20261114.md",
+        "acf doc name --keywords",
+        "--collision-key",
+        "Do not overwrite",
+        "Keep existing filenames",
+    ] {
+        assert!(block.contains(rule), "missing naming rule: {rule}");
+    }
     assert_eq!(status()["policy"], "read-only");
+    assert_eq!(status()["block_version"], "v3");
+    let skill = s.call(&["resource", "skill"], 0);
+    let skill = skill["content"].as_str().unwrap();
+    assert!(skill.contains("`docs/` or `.docs/`"));
+    assert!(skill.contains("acf doc name --keywords"));
     for policy in ["private", "shared"] {
         s.apply(&["on", "--policy", policy]);
         assert_eq!(status()["policy"], policy);
@@ -105,6 +205,43 @@ fn instructions_preview_scope_and_lifecycle() {
     assert!(!s.project.join(".acf").exists());
     assert!(!s.dir.path().join("data").exists());
     assert!(!s.dir.path().join("cache").exists());
+}
+
+#[test]
+fn legacy_instructions_can_be_removed_or_upgraded_without_changing_scope() {
+    for (version, legacy) in [
+        ("v1", include_str!("fixtures/instructions-v1-private.md")),
+        ("v2", include_str!("fixtures/instructions-v2-private.md")),
+    ] {
+        let s = Sandbox::new();
+        let legacy = legacy.replace("\r\n", "\n");
+        let path = s.project.join("AGENTS.md");
+        s.file("AGENTS.md", &legacy);
+        let status = || s.call(&["instructions", "status"], 0);
+        assert_eq!(status()["state"], "installed");
+        assert_eq!(status()["block_version"], version);
+        assert_eq!(s.apply(&["off"])["change"], "delete");
+        assert!(!path.exists());
+
+        let user_rules = "# Project rules\r\nKeep these bytes";
+        let original = legacy.replace('\n', "\r\n") + user_rules;
+        s.file("AGENTS.md", &original);
+        let preview = s.call(&["on"], 0);
+        assert_eq!(preview["details"]["change"], "edit");
+        assert_eq!(preview["details"]["policy"], "private");
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        let token = preview["preview_token"].as_str().unwrap();
+        s.call(&["on", "--apply", token, "--yes"], 0);
+        assert_eq!(status()["block_version"], "v3");
+        assert_eq!(status()["policy"], "private");
+        let upgraded = fs::read_to_string(&path).unwrap();
+        assert!(upgraded.contains("### New Markdown filenames"));
+        assert!(upgraded.ends_with(user_rules));
+        assert!(!upgraded.replace("\r\n", "").contains('\n'));
+        assert_eq!(s.apply(&["on"])["change"], "unchanged");
+        assert_eq!(s.apply(&["off"])["change"], "edit");
+        assert_eq!(fs::read_to_string(path).unwrap(), user_rules);
+    }
 }
 
 #[test]

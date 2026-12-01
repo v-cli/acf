@@ -99,17 +99,22 @@ pub fn filename(date: NaiveDate, keywords: &str, collision: Option<&str>) -> Res
         || keywords.len() > 64
         || !keywords.starts_with(|c: char| c.is_ascii_uppercase())
         || !keywords.bytes().all(|c| c.is_ascii_alphanumeric())
-        || collision.is_some_and(|s| {
-            s.is_empty()
-                || s.len() > 16
-                || !s
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        })
     {
         return Err(err(
             "invalid_name",
             "Expected UTC calendar date and ASCII PascalCase keywords (1–64 characters)",
+        ));
+    }
+    if collision.is_some_and(|s| {
+        s.is_empty()
+            || s.len() > 16
+            || !s
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    }) {
+        return Err(err(
+            "invalid_name",
+            "Expected lowercase ASCII alphanumeric collision key (1–16 characters)",
         ));
     }
     let day = date.year() as u32 * 10000 + date.month() * 100 + date.day();

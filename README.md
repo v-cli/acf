@@ -113,6 +113,23 @@ Review the path, `change`, `before` and `after` (the block, not the entire file)
 
 ACF creates `AGENTS.md` if absent, or uses the existing case spelling (for example `agents.md`; not all hosts recognize it). Ambiguous filenames are rejected. It inserts a versioned block before the body, after any UTF-8 BOM and YAML front matter, without reformatting other bytes. Removal deletes a file only when marked as created by ACF and containing nothing but the intact block. Pre-existing empty files and subsequent user content are retained. Repeating either operation is harmless. Status reports `absent`, `installed` or `modified`; an edited or malformed block is not silently replaced. Inspect it manually before retrying. Only bounded (128 KiB), single-link regular UTF-8 text files are supported. Edits to existing files are in place, not crash-atomic; Linux locks are advisory. Avoid simultaneous edits during apply.
 
+Installing the binary alone does not change a project's naming behavior. `acf on` writes the full naming rule below into `AGENTS.md` under **New Markdown filenames**; the host must load the file for the agent to see it. If the project already has an intact v1 or v2 block, preview and apply `acf on` again to upgrade it to v3 without changing the current policy. `acf instructions status --json` reports the installed `block_version`.
+
+### Name new project documents
+
+For a new Markdown document under `docs/` or `.docs/` (including subdirectories), use the same filename convention as `.acf/knowledge/`:
+
+```sh
+acf doc name --keywords ReleaseChecklist --json
+# With a known UTC creation date:
+acf doc name --keywords NameRules --created-date 20261114 --json
+# data.filename: 79738885-NameRules-20261114.md
+```
+
+Use `data.filename` in the intended directory. The format is `<reverse-date>-<PascalCaseKeywords>[-<collision-key>]-<YYYYMMDD>.md`, where the reverse date is `99999999 - YYYYMMDD`, padded to eight digits. It defaults to today's UTC date, so sorting by filename puts newer creation dates first. Titles and content do not have to be in English.
+
+The command needs no mount and only returns a filename; it does not check for collisions, create directories or write files. Check the destination for case-insensitive collisions before creating a file. If it is the same document, update it in place; for a distinct one, refine the keywords or supply `--collision-key <short-lowercase-alphanumeric-key>`. Do not overwrite on collision. Existing files and required stable names such as `README.md` and `overview.md` stay unchanged.
+
 ### Update a shared note (Windows only)
 
 Use `memory share-update` to replace the **entire body** of an existing shared candidate. The project needs an active, non-external mount. Use the project-relative long path under `.acf/knowledge/{facts,decisions,experiences,procedures}/` and the note's current `revision`. Only the front matter format emitted by `memory share-new` is supported (LF or CRLF); unfamiliar fields, verified notes, and notes from another node are rejected. The update preserves the title, ID, creation time, node, and candidate status. It does not modify private memory.

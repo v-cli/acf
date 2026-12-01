@@ -21,6 +21,13 @@ acf() { PATH=/nonexistent "$bin" --json "$@"; }
 apply() { local token; token=$(acf "$@" | jq -er '.data.preview_token'); acf "$@" --apply "$token" --yes | jq -e '.data.applied' >/dev/null; }
 acf capabilities | jq -e '.data.network == false' >/dev/null
 for name in skill fact decision experience procedure task run report; do acf resource "$name" | jq -e '.data.content | length > 0' >/dev/null; done
+acf doc name --keywords NameRules --created-date 20261114 | jq -e '.data.filename == "79738885-NameRules-20261114.md"' >/dev/null
+apply on
+acf instructions status | jq -e '.data.block_version == "v3"' >/dev/null
+grep -Fq '### New Markdown filenames' AGENTS.md
+grep -Fq '99999999 - YYYYMMDD' AGENTS.md
+grep -Fq 'acf doc name --keywords' AGENTS.md
+apply off
 acf inspect | jq -e '.data.source_candidates | length >= 2' >/dev/null
 apply node init
 apply node attach --source Cargo.toml --source README.md --rule AGENTS.md
@@ -33,4 +40,4 @@ acf task resume "$id" | jq -e '.data.needs_review and .data.source_review[0].sta
 apply node detach
 cmp "$scratch/agents.before" AGENTS.md
 test -f .acf/node.toml
-printf '%s\n' 'Installed artifact OK: embedded resources, init/attach, context, checkpoint/drift, cache independence, detach.'
+printf '%s\n' 'Installed artifact OK: embedded resources, document naming, project instructions, init/attach, context, checkpoint/drift, cache independence, detach.'

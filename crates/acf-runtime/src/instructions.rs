@@ -21,14 +21,20 @@ const POLICIES: [(&str, &str); 3] = [
     ),
 ];
 
-fn block(policy: &str, created: bool, nl: &str) -> String {
+// Keep released templates intact so old blocks can still be verified and removed.
+const CURRENT: (&str, &str) = ("v3", include_str!("instructions-v3.md"));
+const VERSIONS: [(&str, &str); 3] = [
+    ("v1", include_str!("instructions-v1.md")),
+    ("v2", include_str!("instructions-v2.md")),
+    CURRENT,
+];
+
+fn block((version, template): (&str, &str), policy: &str, created: bool, nl: &str) -> String {
     let origin = if created { "created" } else { "existing" };
     let scope = POLICIES.iter().find(|(p, _)| *p == policy).unwrap().1;
-    let body = include_str!("instructions-v1.md")
-        .replace("\r\n", "\n")
-        .replace("{{scope}}", scope);
-    let digest = hash(format!("v1:{origin}:{policy}\n{body}").as_bytes());
-    format!("<!-- {TAG} v1 {origin} {policy} {digest} -->\n{body}{END}\n").replace('\n', nl)
+    let body = template.replace("\r\n", "\n").replace("{{scope}}", scope);
+    let digest = hash(format!("{version}:{origin}:{policy}\n{body}").as_bytes());
+    format!("<!-- {TAG} {version} {origin} {policy} {digest} -->\n{body}{END}\n").replace('\n', nl)
 }
 
 // Return a byte boundary without normalizing the original file.
@@ -59,19 +65,20 @@ struct Managed {
     start: usize,
     end: usize,
     policy: &'static str,
+    version: (&'static str, &'static str),
     created: bool,
     nl: &'static str,
 }
 
 impl Managed {
     fn expected(&self) -> String {
-        block(self.policy, self.created, self.nl)
+        block(self.version, self.policy, self.created, self.nl)
     }
 
     // Parsing locates boundaries for review. Only exact template comparison
     // at the body offset below establishes ownership for editing.
     fn locate(text: &str) -> Option<Self> {
-        const PREFIX: &str = "<!-- acf:instructions v1 ";
+        const PREFIX: &str = "<!-- acf:instructions ";
         if text.matches(TAG).count() != 2 {
             return None;
         }
@@ -79,6 +86,8 @@ impl Managed {
         let (header, _) = rest.split_once('\n')?;
         let nl = if header.ends_with('\r') { "\r\n" } else { "\n" };
         let mut fields = header.trim_end().strip_suffix(" -->")?.split(' ');
+        let version = fields.next()?;
+        let version = VERSIONS.iter().copied().find(|(v, _)| *v == version)?;
         let created = match fields.next()? {
             "created" => true,
             "existing" => false,
@@ -105,6 +114,7 @@ impl Managed {
             start,
             end,
             policy,
+            version,
             created,
             nl,
         })
@@ -147,6 +157,7 @@ impl App {
             Ok(Some(b)) => {
                 data["state"] = json!("installed");
                 data["policy"] = json!(b.policy);
+                data["block_version"] = json!(b.version.0);
             }
             Ok(None) => (),
             Err(e) => {
@@ -197,7 +208,7 @@ impl App {
         });
         let created = old.map_or(original.is_none(), |b| b.created);
         let replacement = if install {
-            block(selected, created, nl)
+            block(CURRENT, selected, created, nl)
         } else {
             String::new()
         };

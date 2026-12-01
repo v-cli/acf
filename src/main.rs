@@ -1,6 +1,7 @@
 //! Thin CLI adapter; the same runtime operations serve people and agent tools.
-use acf_core::{Result, err};
+use acf_core::{Result, err, filename};
 use acf_runtime::{App, Roots};
+use chrono::{NaiveDate, Utc};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 use std::{
@@ -75,6 +76,9 @@ enum Command {
     Index(Index),
     /// Read an embedded resource without installing it.
     Resource { name: String },
+    /// Name new Markdown documents under docs/ or .docs/ without writing files.
+    #[command(subcommand)]
+    Doc(Doc),
     /// Manage the optional English ACF block in project agent instructions.
     #[command(subcommand)]
     Instructions(Instructions),
@@ -122,6 +126,21 @@ enum Instructions {
     Remove(Apply),
     /// Check the instruction file and its policy without changing it.
     Status,
+}
+#[derive(Subcommand)]
+enum Doc {
+    /// Return a filename using the same convention as shared knowledge.
+    Name {
+        /// Meaningful ASCII PascalCase keywords (1–64 characters).
+        #[arg(long)]
+        keywords: String,
+        /// Known UTC creation date (YYYYMMDD); defaults to today in UTC.
+        #[arg(long)]
+        created_date: Option<String>,
+        /// Optional lowercase ASCII alphanumeric suffix (1–16 characters) for a collision.
+        #[arg(long)]
+        collision_key: Option<String>,
+    },
 }
 #[derive(Subcommand)]
 enum Node {
@@ -324,6 +343,7 @@ fn capabilities() -> Value {
         ("capabilities", "none"),
         ("paths", "none"),
         ("resource", "none"),
+        ("doc name", "none"),
         ("status", "none"),
         ("inspect", "none"),
         ("instructions status", "none"),
@@ -380,6 +400,23 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 .find(|r| r.0 == name)
                 .map(|r| json!({"name":r.0,"content":r.1}))
                 .ok_or_else(|| err("not_found", "Unknown resource"));
+        }
+        Command::Doc(Doc::Name {
+            keywords,
+            created_date,
+            collision_key,
+        }) => {
+            let date = match created_date {
+                Some(raw) => (raw.len() == 8 && raw.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| NaiveDate::parse_from_str(raw, "%Y%m%d").ok())
+                    .flatten()
+                    .ok_or_else(|| {
+                        err("invalid_name", "Expected a UTC creation date (YYYYMMDD)")
+                    })?,
+                None => Utc::now().date_naive(),
+            };
+            let name = filename(date, keywords, collision_key.as_deref())?;
+            return Ok(json!({"filename":name,"created_date":date.format("%Y%m%d").to_string()}));
         }
         _ => (),
     }
