@@ -6,6 +6,26 @@ For example, if a task stopped just before a release, the next session can recov
 
 **Status:** Linux and native Windows alpha, available from source. ACF works with ordinary directories; it does not require Git, an AI provider, or a background service. The CLI does not execute project code or make network requests. It returns context to the caller; it cannot tell whether a model read or followed it.
 
+## Portable release candidates (maintainer pilot)
+
+The **ACF portable release candidate** workflow builds separate x86_64 Linux GNU (Ubuntu 22.04 runner) and native Windows MSVC archives. Use **Actions → Run workflow** in the ACF repository for a rehearsal: download and unzip its `release-candidate` artifact. No Release is created for a manual run. A pushed `v<version>` tag matching `python scripts/release.py version` instead creates a **draft** only after both platforms pass. Protect release tags in repository settings. The workflow does not publish crates or maintain an update channel.
+
+For testing, use a candidate from a trusted build. Compare your platform archive's SHA-256 with its entry in `SHA256SUMS` (`sha256sum` on Linux, `Get-FileHash -Algorithm SHA256` on Windows). These checks detect corruption; **the pilot artifacts and metadata are unsigned**. Do not treat the checksums as proof of origin or promote these drafts to an automatic update source.
+
+Extract the matching `.tar.gz` or `.zip` to a fresh directory. From that directory run one of the following; neither installer needs Cargo, network access or administrator rights:
+
+```sh
+sh ./install.sh "$HOME/.local/opt/acf-candidate"
+"$HOME/.local/opt/acf-candidate/acf" --version
+```
+
+```powershell
+.\install.ps1 -InstallDir "$env:LOCALAPPDATA\Programs\acf-candidate"
+& "$env:LOCALAPPDATA\Programs\acf-candidate\acf.exe" --version
+```
+
+The destination must be **new**. Both installers refuse to overwrite an existing directory, and do not register a package or change PATH. Run the installed executable directly or add its directory to your user PATH. To uninstall the candidate, remove just that install directory and any PATH entry you added; leave your project, data and cache alone. This pilot does not implement `acf update` or startup network checks.
+
 ## Install from source
 
 From the directory containing this README, use a Rust toolchain with edition 2024 support and a C compiler for bundled SQLite:
