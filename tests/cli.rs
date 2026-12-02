@@ -20,12 +20,18 @@ impl Sandbox {
     fn call(&self, args: &[&str], code: i32) -> Value {
         self.at(&self.project, args, code)
     }
-    fn at(&self, p: &Path, args: &[&str], code: i32) -> Value {
-        let out = Command::new(env!("CARGO_BIN_EXE_acf"))
+    fn command_at(&self, p: &Path) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_acf"));
+        command
             .current_dir(p)
             .env("ACF_DATA_HOME", self.dir.path().join("data"))
-            .env("ACF_CACHE_HOME", self.dir.path().join("cache"))
-            .args(["--json"])
+            .env("ACF_CACHE_HOME", self.dir.path().join("cache"));
+        command
+    }
+    fn at(&self, p: &Path, args: &[&str], code: i32) -> Value {
+        let out = self
+            .command_at(p)
+            .arg("--json")
             .args(args)
             .output()
             .unwrap();
@@ -205,6 +211,78 @@ fn instructions_preview_scope_and_lifecycle() {
     assert!(!s.project.join(".acf").exists());
     assert!(!s.dir.path().join("data").exists());
     assert!(!s.dir.path().join("cache").exists());
+}
+
+#[test]
+fn instruction_switches_preview_when_redirected_and_apply_with_yes() {
+    let s = Sandbox::new();
+    let path = s.project.join("AGENTS.md");
+    let original = "# Project rules\nKeep this line.\n";
+    s.file("AGENTS.md", original);
+
+    for (switch, instruction, expected_state) in
+        [("on", "install", "installed"), ("off", "remove", "absent")]
+    {
+        let before = fs::read(&path).unwrap();
+        let mut args = vec![switch];
+        if switch == "on" {
+            args.extend(["--policy", "private"]);
+        }
+        let preview = s.call(&args, 0);
+        assert_eq!(preview["applied"], false);
+        assert_eq!(preview["details"]["change"], "edit");
+        let token = preview["preview_token"].as_str().unwrap();
+        assert_eq!(
+            s.call(&[switch, "--apply", token], 2)["code"],
+            "invalid_arguments"
+        );
+
+        // Without --json, redirected output must still contain just a preview.
+        let out = s.command_at(&s.project).args(&args).output().unwrap();
+        assert!(out.status.success());
+        assert!(out.stderr.is_empty());
+        let redirected: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(redirected["applied"], false);
+        assert_eq!(redirected["details"], preview["details"]);
+
+        assert_eq!(s.call(&["instructions", instruction], 0)["applied"], false);
+        for flag in ["--yes", "--apply"] {
+            let mut low_level = vec!["instructions", instruction, flag];
+            if flag == "--apply" {
+                low_level.push(token);
+            }
+            assert_eq!(s.call(&low_level, 2)["code"], "invalid_arguments");
+        }
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        args.push("--yes");
+        let applied = s.call(&args, 0);
+        assert_eq!(applied["applied"], true);
+        assert_eq!(applied["change"], "edit");
+        assert_eq!(applied["state"], expected_state);
+        if switch == "on" {
+            assert_eq!(applied["policy"], "private");
+        }
+        let after = fs::read(&path).unwrap();
+        assert_ne!(after, before);
+
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(s.call(&args, 0)["change"], "unchanged");
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+        assert_eq!(fs::read(&path).unwrap(), after);
+    }
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
+    assert_eq!(
+        s.call(&["off", "--policy", "private"], 2)["code"],
+        "invalid_arguments"
+    );
 }
 
 #[test]

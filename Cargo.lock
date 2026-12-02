@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "acf"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "acf-core",
  "acf-runtime",
@@ -17,7 +17,7 @@ dependencies = [
 
 [[package]]
 name = "acf-core"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "chrono",
  "serde",
@@ -28,7 +28,7 @@ dependencies = [
 
 [[package]]
 name = "acf-runtime"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "acf-core",
  "chrono",

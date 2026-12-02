@@ -127,17 +127,29 @@ Use `acf <command> -h` for arguments and `acf capabilities --json` for the opera
 
 ### Install or remove project instructions (optional)
 
-`acf on` is short for `acf instructions install`; `acf off` for `acf instructions remove`. These manage an **English instruction block**, not ACF itself. Neither command attaches or detaches a mount, changes source grants, modifies task history, nor proves that a host loaded the file. No mount is required. Node operations never install the block implicitly.
+`acf on` installs and `acf off` removes an **English instruction block**, not ACF itself. Neither command attaches or detaches a mount, changes source grants, modifies task history, nor proves that a host loaded the file. No mount is required. Node operations never install the block implicitly.
 
 ```sh
+acf on                      # preview installation and ask for confirmation
+acf off                     # preview removal and ask for confirmation
 acf instructions status --json
-acf on --json                                   # preview only
-acf on --apply <token-from-preview> --yes --json # apply the reviewed change
-acf off --json                                  # preview removal
-acf off --apply <removal-token> --yes --json
 ```
 
-Review the path, `change`, `before` and `after` (the block, not the entire file). By default a new install authorizes **no persistence**. Choose a standing instruction explicitly with `acf on --policy private --json` (checkpoints and private candidates) or `--policy shared` (also reviewed, evidence-backed project candidate notes). Keep `--policy` on apply. Repeat installation without a policy to retain the current choice; pass `--policy read-only` to withdraw standing write authorization. These are agent instructions, not access controls. Project approvals, explicit user restrictions and runtime checks still apply. Detailed procedures are bundled in `acf resource skill --json`.
+When both input and output are terminals, review the path, `change`, `before`, and `after` (the block, not the entire file). Enter `y` or `yes` to apply, or press Enter to cancel. If the target state is already satisfied, ACF does not prompt or rewrite the file.
+
+With `--json` or redirected input or output, `on` and `off` only preview by default (`applied: false`). Use `--yes` to generate and apply a fresh preview without prompting, or supply the token from a previous preview to apply only that exact change:
+
+```sh
+acf on --json                        # preview only
+acf on --yes --json                  # install without prompting
+acf off --json                       # preview removal only
+acf off --yes --json                 # remove without prompting
+acf off --apply "$removal_token" --yes --json  # apply only the reviewed removal
+```
+
+If the file changes after the preview, ACF will not silently overwrite it. The lower-level `acf instructions install` and `acf instructions remove` commands still require both `--apply <token>` and `--yes` to write.
+
+By default a new install authorizes **no persistence**. Choose a standing instruction explicitly with `acf on --policy private` (checkpoints and private candidates) or `--policy shared` (also reviewed, evidence-backed project candidate notes). Use the same `--policy` when applying a token. Repeat installation without a policy to retain the current choice; pass `--policy read-only` to withdraw standing write authorization. These are agent instructions, not access controls. Project approvals, explicit user restrictions and runtime checks still apply. Detailed procedures are bundled in `acf resource skill --json`.
 
 ACF creates `AGENTS.md` if absent, or uses the existing case spelling (for example `agents.md`; not all hosts recognize it). Ambiguous filenames are rejected. It inserts a versioned block before the body, after any UTF-8 BOM and YAML front matter, without reformatting other bytes. Removal deletes a file only when marked as created by ACF and containing nothing but the intact block. Pre-existing empty files and subsequent user content are retained. Repeating either operation is harmless. Status reports `absent`, `installed` or `modified`; an edited or malformed block is not silently replaced. Inspect it manually before retrying. Only bounded (128 KiB), single-link regular UTF-8 text files are supported. Edits to existing files are in place, not crash-atomic; Linux locks are advisory. Avoid simultaneous edits during apply.
 

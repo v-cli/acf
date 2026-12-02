@@ -5,7 +5,7 @@ use chrono::{NaiveDate, Utc};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 use std::{
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     path::PathBuf,
     process::ExitCode,
 };
@@ -82,10 +82,15 @@ enum Command {
     /// Manage the optional English ACF block in project agent instructions.
     #[command(subcommand)]
     Instructions(Instructions),
-    /// Short for instructions install; does not attach a mount.
-    On(InstallInstructions),
-    /// Short for instructions remove; does not disable a mount.
-    Off(Apply),
+    /// Preview and confirm installation of project instructions; does not attach a mount.
+    On {
+        #[command(flatten)]
+        policy: InstructionPolicy,
+        #[command(flatten)]
+        switch: SwitchArgs,
+    },
+    /// Preview and confirm removal of project instructions; does not disable a mount.
+    Off(SwitchArgs),
     /// Create a project declaration, attach a local mount, or detach it.
     #[command(subcommand)]
     Node(Node),
@@ -111,17 +116,29 @@ struct Apply {
     yes: bool,
 }
 #[derive(Args)]
-struct InstallInstructions {
+struct SwitchArgs {
+    /// Apply only the exact reviewed preview token.
+    #[arg(long, requires = "yes")]
+    apply: Option<String>,
+    /// Apply without prompting, generating a fresh preview unless --apply is given.
+    #[arg(long)]
+    yes: bool,
+}
+#[derive(Args)]
+struct InstructionPolicy {
     /// Standing write authorization (default: retain current policy, or read-only on first install).
     #[arg(long, value_parser = ["read-only", "private", "shared"])]
     policy: Option<String>,
-    #[command(flatten)]
-    write: Apply,
 }
 #[derive(Subcommand)]
 enum Instructions {
     /// Preview or install the managed instructions, preserving other content.
-    Install(InstallInstructions),
+    Install {
+        #[command(flatten)]
+        policy: InstructionPolicy,
+        #[command(flatten)]
+        write: Apply,
+    },
     /// Preview or remove the managed instructions without changing grants or records.
     Remove(Apply),
     /// Check the instruction file and its policy without changing it.
@@ -389,6 +406,58 @@ fn capabilities() -> Value {
     ];
     json!({"platform":std::env::consts::OS,"commands":names.iter().map(|(name,w)|json!({"name":name,"writeScope":w,"readOnly":*w=="none"})).collect::<Vec<_>>(),"previewApply":preview_apply,"retrieval":"bounded-direct","storage":"sqlite-delete-journal","host":"explicit-cli-tool-call","injectionReceipts":false,"network":false,"executesProjectCode":false,"resources":RESOURCES.iter().map(|r|r.0).collect::<Vec<_>>()})
 }
+fn switch_instructions(
+    app: &App,
+    install: bool,
+    policy: Option<&str>,
+    args: SwitchArgs,
+    machine: bool,
+) -> Result<Value> {
+    if let Some(token) = args.apply.as_deref() {
+        return app.instructions_change(install, policy, Some(token));
+    }
+
+    let preview = app.instructions_change(install, policy, None)?;
+    if !args.yes {
+        let stdin = io::stdin();
+        let stdout = io::stdout();
+        if machine
+            || !stdin.is_terminal()
+            || !stdout.is_terminal()
+            || preview["details"]["change"] == "unchanged"
+        {
+            return Ok(preview);
+        }
+
+        {
+            let mut out = stdout.lock();
+            write!(
+                out,
+                "Proposed change:\n{:#}\nApply this change? [y/N] ",
+                preview["details"]
+            )
+            .and_then(|_| out.flush())
+            .map_err(|e| err("terminal_io", e.to_string()))?;
+        }
+        let mut answer = String::new();
+        stdin
+            .read_line(&mut answer)
+            .map_err(|e| err("terminal_io", e.to_string()))?;
+        let answer = answer.trim();
+        if !answer.eq_ignore_ascii_case("y") && !answer.eq_ignore_ascii_case("yes") {
+            return Ok(json!({"operation":preview["operation"],"applied":false,"cancelled":true}));
+        }
+    }
+
+    // Revalidate the exact preview rather than applying a freshly computed change.
+    let token = preview["preview_token"].as_str().ok_or_else(|| {
+        err(
+            "stale_preview",
+            "Instruction preview did not return a token",
+        )
+    })?;
+    app.instructions_change(install, policy, Some(token))
+}
 fn dispatch(cli: Cli) -> Result<Value> {
     match &cli.command {
         Command::Capabilities => return Ok(capabilities()),
@@ -425,10 +494,14 @@ fn dispatch(cli: Cli) -> Result<Value> {
         Command::Status => a.status(),
         Command::Inspect => a.inspect(),
         Command::Instructions(Instructions::Status) => a.instructions_status(),
-        Command::On(i) | Command::Instructions(Instructions::Install(i)) => {
-            a.instructions_change(true, i.policy.as_deref(), i.write.apply.as_deref())
+        Command::On { policy, switch } => {
+            switch_instructions(&a, true, policy.policy.as_deref(), switch, cli.json)
         }
-        Command::Off(w) | Command::Instructions(Instructions::Remove(w)) => {
+        Command::Off(switch) => switch_instructions(&a, false, None, switch, cli.json),
+        Command::Instructions(Instructions::Install { policy, write }) => {
+            a.instructions_change(true, policy.policy.as_deref(), write.apply.as_deref())
+        }
+        Command::Instructions(Instructions::Remove(w)) => {
             a.instructions_change(false, None, w.apply.as_deref())
         }
         Command::Index(Index::Status) => a.index(false),
