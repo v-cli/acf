@@ -1,5 +1,6 @@
 //! Thin CLI adapter; the same runtime operations serve people and agent tools.
 mod managed;
+mod notices;
 mod update;
 use acf_core::{Result, err, filename};
 use acf_runtime::{App, Roots};
@@ -55,6 +56,9 @@ struct Cli {
     /// Emit one machine-readable JSON response.
     #[arg(long, global = true)]
     json: bool,
+    /// Skip interactive prompts and optional startup notices
+    #[arg(long, global = true)]
+    non_interactive: bool,
     /// Use this project root without searching parent directories.
     #[arg(long, global = true, default_value = ".")]
     project: PathBuf,
@@ -363,6 +367,9 @@ fn capabilities() -> Value {
         ("version", "none"),
         ("capabilities", "none"),
         ("update --check", "none"),
+        ("update --reminders status", "none"),
+        ("update --reminders on", "local"),
+        ("update --reminders off", "local"),
         ("update --from", "installation"),
         ("update --online", "installation"),
         ("update --rollback", "installation"),
@@ -412,7 +419,7 @@ fn capabilities() -> Value {
         "memory share-update",
         "run export",
     ];
-    json!({"platform":std::env::consts::OS,"commands":names.iter().map(|(name,w)|json!({"name":name,"writeScope":w,"readOnly":*w=="none","requiresNetwork":matches!(*name,"update --check" | "update --from" | "update --online")})).collect::<Vec<_>>(),"previewApply":preview_apply,"retrieval":"bounded-direct","storage":"sqlite-delete-journal","host":"explicit-cli-tool-call","injectionReceipts":false,"network":true,"networkByDefault":false,"executesProjectCode":false,"resources":RESOURCES.iter().map(|r|r.0).collect::<Vec<_>>()})
+    json!({"platform":std::env::consts::OS,"commands":names.iter().map(|(name,w)|json!({"name":name,"writeScope":w,"readOnly":*w=="none","requiresNetwork":matches!(*name,"update --check" | "update --from" | "update --online")})).collect::<Vec<_>>(),"previewApply":preview_apply,"retrieval":"bounded-direct","storage":"sqlite-delete-journal","host":"explicit-cli-tool-call","injectionReceipts":false,"network":true,"networkByDefault":false,"startupNotices":"separate-user-opt-in","executesProjectCode":false,"resources":RESOURCES.iter().map(|r|r.0).collect::<Vec<_>>()})
 }
 fn switch_instructions(
     app: &App,
@@ -468,7 +475,13 @@ fn switch_instructions(
 }
 fn dispatch(cli: Cli) -> Result<Value> {
     if let Command::Update(args) = cli.command {
-        return managed::execute(args);
+        return managed::execute(args, &cli.project);
+    }
+    if !cli.json
+        && !cli.non_interactive
+        && !matches!(&cli.command, Command::Capabilities | Command::Version)
+    {
+        notices::startup(&cli.project);
     }
     match &cli.command {
         Command::Capabilities => return Ok(capabilities()),
@@ -505,10 +518,16 @@ fn dispatch(cli: Cli) -> Result<Value> {
         Command::Status => a.status(),
         Command::Inspect => a.inspect(),
         Command::Instructions(Instructions::Status) => a.instructions_status(),
-        Command::On { policy, switch } => {
-            switch_instructions(&a, true, policy.policy.as_deref(), switch, cli.json)
+        Command::On { policy, switch } => switch_instructions(
+            &a,
+            true,
+            policy.policy.as_deref(),
+            switch,
+            cli.json || cli.non_interactive,
+        ),
+        Command::Off(switch) => {
+            switch_instructions(&a, false, None, switch, cli.json || cli.non_interactive)
         }
-        Command::Off(switch) => switch_instructions(&a, false, None, switch, cli.json),
         Command::Instructions(Instructions::Install { policy, write }) => {
             a.instructions_change(true, policy.policy.as_deref(), write.apply.as_deref())
         }
@@ -615,6 +634,9 @@ fn dispatch(cli: Cli) -> Result<Value> {
     }
 }
 fn main() -> ExitCode {
+    if notices::worker_entry() {
+        return ExitCode::SUCCESS;
+    }
     let machine = std::env::args_os().any(|x| x == "--json");
     let result = match Cli::try_parse() {
         Ok(cli) => dispatch(cli),

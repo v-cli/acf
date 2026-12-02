@@ -11,6 +11,9 @@ use std::{
 
 #[derive(Args)]
 pub(crate) struct UpdateArgs {
+    /// Manage separate user consent for recurring signed-release notices (on requires --yes)
+    #[arg(long,value_parser=["status","on","off"],conflicts_with_all=["check","online","from","rollback","rehearsal","install_root","to","commit"])]
+    reminders: Option<String>,
     /// Allow one read-only query to official GitHub Releases. No asset download.
     #[arg(long, conflicts_with_all=["from","rollback","yes","rehearsal","install_root","to","commit"])]
     check: bool,
@@ -49,7 +52,10 @@ fn trusted_tool(name: &str, excluded: &[PathBuf]) -> Result<PathBuf> {
         .ok_or_else(|| failure(format!("Trusted {name} required on an absolute PATH outside the working directory and bundle")))
 }
 
-pub(crate) fn execute(a: UpdateArgs) -> Result<Value> {
+pub(crate) fn execute(a: UpdateArgs, project: &std::path::Path) -> Result<Value> {
+    if let Some(mode) = a.reminders.as_deref() {
+        return crate::notices::settings(mode, a.yes, project);
+    }
     if a.check {
         return Ok(super::update::check()?.report(false));
     }

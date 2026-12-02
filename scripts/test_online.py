@@ -94,6 +94,15 @@ class OnlineTests(unittest.TestCase):
     def unchanged(self):
         self.assertEqual(managed.active(self.a.root), [self.old]); self.assertFalse((self.a.root/'versions'/self.new).exists())
 
+    def test_notice_uses_only_formal_signed_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            official.notice_manifest(Path(tmp),self.new,self.old,self.target,'gh',client.verified_manifest)
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()),['release.json','release.json.sigstore.json'])
+        cmd=self.verify.call_args.args[0]
+        self.assertIn('refs/tags/v1.1.0',cmd); self.assertIn(self.sha,cmd)
+        self.assertEqual(self.verify.call_args.kwargs['timeout'],8)
+        self.assertNotIn(self.prefix+self.name,self.calls); self.unchanged()
+
     def test_upgrade_then_offline_rollback(self):
         self.a.action = 'preflight'; self.apply(); self.assertFalse(self.calls)
         self.a.action = 'online'; self.apply()

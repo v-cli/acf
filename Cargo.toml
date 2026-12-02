@@ -45,6 +45,8 @@ serde.workspace = true
 ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 serde_json.workspace = true
 uuid.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+dirs-sys = "0.5"
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell"] }

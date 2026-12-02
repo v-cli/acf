@@ -25,7 +25,7 @@ def regular(path):
     return path
 
 
-def verify(directory, version, commit, rehearsal=False, target=None, gh='gh', obtain_archive=None):
+def verified_manifest(directory, version, commit, rehearsal=False, target=None, gh='gh', timeout=90):
     # Both expected values must come from the trusted tag/run, never the download.
     require(re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?', version), 'invalid expected version')
     require(re.fullmatch(r'[0-9a-f]{40}', commit), 'expected a full Git commit SHA')
@@ -45,7 +45,7 @@ def verify(directory, version, commit, rehearsal=False, target=None, gh='gh', ob
                         f'https://github.com/{REPO}/{WORKFLOW}@{ref}',
                         '--source-ref', ref, '--source-digest', commit, '--deny-self-hosted-runners',
                         '--cert-oidc-issuer', 'https://token.actions.githubusercontent.com',
-                        '--predicate-type', 'https://slsa.dev/provenance/v1'], check=True, cwd=tmp, timeout=90)
+                        '--predicate-type', 'https://slsa.dev/provenance/v1'], check=True, cwd=tmp, timeout=timeout)
 
     manifest = json.loads(raw)
     require(isinstance(manifest, dict) and type(manifest.get('schema')) is int and manifest['schema'] == 1
@@ -61,6 +61,11 @@ def verify(directory, version, commit, rehearsal=False, target=None, gh='gh', ob
                 and type(entry.get('bytes')) is int and entry['bytes'] > 0
                 and isinstance(entry.get('sha256'), str) and re.fullmatch('[0-9a-f]{64}', entry['sha256']),
                 f'invalid signed asset metadata for {triple}')
+    return assets
+
+
+def verify(directory, version, commit, rehearsal=False, target=None, gh='gh', obtain_archive=None):
+    assets = verified_manifest(directory, version, commit, rehearsal, target, gh)
     # Only signed, fully validated metadata can authorize the online caller to fetch bytes.
     for triple in ([target] if target is not None else TARGETS):
         entry = assets[triple]
