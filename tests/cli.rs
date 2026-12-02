@@ -449,6 +449,40 @@ fn capabilities_report_the_build_platform() {
     );
 }
 #[test]
+fn only_an_explicit_check_can_use_the_network() {
+    let s = Sandbox::new();
+    let caps = s.call(&["capabilities"], 0);
+    assert_eq!(caps["network"], true);
+    assert_eq!(caps["networkByDefault"], false);
+    let online: Vec<_> = caps["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|v| v["requiresNetwork"] == true)
+        .collect();
+    assert_eq!(online.len(), 1);
+    assert_eq!(online[0]["name"], "update --check");
+    assert_eq!(online[0]["readOnly"], true);
+    assert_eq!(online[0]["writeScope"], "none");
+    for args in [
+        &["update"][..],
+        &["update", "--yes"],
+        &["update", "--check", "--yes"],
+    ] {
+        assert_eq!(s.call(args, 2)["code"], "invalid_arguments");
+    }
+    assert!(
+        s.call(&["update", "--help"], 0)["text"]
+            .as_str()
+            .unwrap()
+            .contains("--check")
+    );
+    assert!(!s.dir.path().join("data").exists());
+    assert!(!s.dir.path().join("cache").exists());
+    assert_eq!(fs::read_dir(&s.project).unwrap().count(), 0);
+}
+
+#[test]
 fn readonly_until_exact_approval() {
     let s = Sandbox::new();
     s.file("README.md", "alpha");

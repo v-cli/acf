@@ -4,7 +4,7 @@ ACF is a local command-line tool for giving a coding agent the project files it 
 
 For example, if a task stopped just before a release, the next session can recover the planned next step **and** see whether the release instructions have changed since then. It does not have to trust yesterday's summary.
 
-**Status:** Linux and native Windows alpha, available from source. ACF works with ordinary directories; it does not require Git, an AI provider, or a background service. The CLI does not execute project code or make network requests. It returns context to the caller; it cannot tell whether a model read or followed it.
+**Status:** Linux and native Windows alpha, available from source. ACF works with ordinary directories; it does not require Git, an AI provider, or a background service. The CLI does not execute project code. All project operations and ordinary launches are offline. The only network operation is an explicitly requested `acf update --check`. It returns context to the caller; it cannot tell whether a model read or followed it.
 
 ## Portable release candidates (maintainer pilot)
 
@@ -32,7 +32,13 @@ sh ./install.sh "$HOME/.local/opt/acf-candidate"
 & "$env:LOCALAPPDATA\Programs\acf-candidate\acf.exe" --version
 ```
 
-The destination must be **new**. Both installers refuse to overwrite an existing directory, and do not register a package or change PATH. Run the installed executable directly or add its directory to your user PATH. To uninstall the candidate, remove just that install directory and any PATH entry you added; leave your project, data and cache alone. This pilot does not implement `acf update` or startup network checks.
+The destination must be **new**. Both installers refuse to overwrite an existing directory, and do not register a package or change PATH. Run the installed executable directly or add its directory to your user PATH. To uninstall the candidate, remove just that install directory and any PATH entry you added; leave your project, data and cache alone. This pilot does not install updates or check for releases on startup.
+
+### Check for a newer version (explicit, read-only)
+
+Run `acf update --check` or `acf update --check --json` from any directory. Only this invocation authorizes an anonymous HTTPS metadata query to `api.github.com/repos/v-cli/acf/releases`. It needs no mount, project files, GitHub login or updater cache. No release asset is downloaded, verified or installed. No project path or command arguments are sent, proxies and redirects are not followed, and no source override is supported. Bare `acf update` returns an argument error without going online.
+
+Selection uses Cargo SemVer precedence on published `v<SemVer>` tags. Stable builds skip prereleases; preview builds consider both. `data.status` is `updateAvailable`, `upToDate`, or `noEligibleRelease` (including an empty listing); `installed` is always `false`. Transport errors, rate limits, invalid metadata or an incomplete bounded scan are errors, not evidence that you are up to date. JSON uses the existing `acf/1.0` envelope and a nonzero exit on error. In `capabilities`, `network: true` describes the whole binary, `networkByDefault: false` preserves default-off behavior, and only `update --check` has `requiresNetwork: true`. Agents must not initiate the check without an explicit request.
 
 ## Install from source
 

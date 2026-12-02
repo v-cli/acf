@@ -80,7 +80,9 @@ jobs:
           if (-not $refused) { throw 'Overwrote existing installation' }
           Set-Location $work
           $cap = & "$dest/acf.exe" capabilities --json | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or !$cap.ok -or $cap.toolVersion -ne $env:VERSION -or $cap.data.network -ne $false) { throw 'Bad capabilities' }
+          if ($LASTEXITCODE -ne 0 -or !$cap.ok -or $cap.toolVersion -ne $env:VERSION -or $cap.data.network -ne $true -or $cap.data.networkByDefault -ne $false) { throw 'Bad capabilities' }
+          $online = @($cap.data.commands | Where-Object requiresNetwork)
+          if ($online.Count -ne 1 -or $online[0].name -ne 'update --check' -or !$online[0].readOnly) { throw 'Unexpected network operation' }
           $skill = & "$dest/acf.exe" resource skill --json | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or !$skill.ok -or !$skill.data.content) { throw 'Missing embedded skill' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
