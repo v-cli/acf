@@ -33,7 +33,10 @@ def package(target, ver):
     if subprocess.check_output([str(binary.resolve()), "--version"], text=True).strip() != f"acf {ver}":
         raise SystemExit("built binary version differs from Cargo metadata")
     installer = "install.ps1" if ext == ".zip" else "install.sh"
-    files = [binary, Path("LICENSE"), Path("README.md"), Path("scripts", installer)]
+    launcher = binary.with_name('acf-launcher' + binary.suffix)
+    subprocess.run(['rustc', '--edition=2024', '--target', target, '-C', 'opt-level=s',
+                    'scripts/launcher.rs', '-o', str(launcher)], check=True)
+    files = [binary, launcher, Path("LICENSE"), Path("README.md"), Path("scripts", installer)]
     if any(p.is_symlink() or not p.is_file() for p in files):
         raise SystemExit("archive inputs must be regular files")
     DIST.mkdir(exist_ok=True)

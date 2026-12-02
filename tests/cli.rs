@@ -449,7 +449,7 @@ fn capabilities_report_the_build_platform() {
     );
 }
 #[test]
-fn only_an_explicit_check_can_use_the_network() {
+fn only_explicit_release_operations_can_use_the_network() {
     let s = Sandbox::new();
     let caps = s.call(&["capabilities"], 0);
     assert_eq!(caps["network"], true);
@@ -460,7 +460,13 @@ fn only_an_explicit_check_can_use_the_network() {
         .iter()
         .filter(|v| v["requiresNetwork"] == true)
         .collect();
-    assert_eq!(online.len(), 1);
+    assert_eq!(online.len(), 2);
+    assert_eq!(online[1]["name"], "update --from");
+    assert_eq!(online[1]["writeScope"], "installation");
+    assert_eq!(
+        s.call(&["update", "--rollback", "--yes"], 1)["code"],
+        "unmanaged_install"
+    );
     assert_eq!(online[0]["name"], "update --check");
     assert_eq!(online[0]["readOnly"], true);
     assert_eq!(online[0]["writeScope"], "none");
