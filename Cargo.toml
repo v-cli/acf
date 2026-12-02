@@ -7,7 +7,7 @@ authors.workspace = true
 repository.workspace = true
 description = "Local project context and task memory for agents"
 include = [
-    "/src/**", "/tests/**", "/scripts/smoke-installed.sh",
+    "/src/**", "/tests/**", "/scripts/smoke-installed.sh", "/scripts/verify_release.py",
     "/resources/skills/acf/SKILL.md", "/resources/templates/memory/*.md.tmpl",
     "/resources/templates/task/state.json.tmpl", "/resources/templates/run/record.json.tmpl",
     "/resources/templates/run/report.md.tmpl", "/README.md", "/LICENSE", "/Cargo.toml", "/Cargo.lock",

@@ -16,6 +16,7 @@ jobs:
     runs-on: ubuntu-22.04
     outputs:
       version: ${{ steps.check.outputs.version }}
+      slots: ${{ steps.check.outputs.slots }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -34,12 +35,15 @@ jobs:
           fi
           version=$(python3 scripts/release.py version "${args[@]}")
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then echo 'slots=["base","next"]'; else echo 'slots=["base"]'; fi >> "$GITHUB_OUTPUT"
 
   build:
     needs: metadata
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-22.04, windows-2022]
+        slot: ${{ fromJSON(needs.metadata.outputs.slots) }}
         include:
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
@@ -56,6 +60,10 @@ jobs:
       - shell: bash
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$TARGET"
+          if [[ '${{ matrix.slot }}' == next ]]; then
+            next=$(python scripts/rehearse_next.py)
+            echo "VERSION=$next" >> "$GITHUB_ENV"
+          fi
           cargo test --workspace --locked --target "$TARGET"
           cargo build --release --locked --target "$TARGET" -p acf --bin acf
           python scripts/release.py package "$TARGET"
@@ -82,17 +90,20 @@ jobs:
           $cap = & "$dest/acf.exe" capabilities --json | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or !$cap.ok -or $cap.toolVersion -ne $env:VERSION -or $cap.data.network -ne $true -or $cap.data.networkByDefault -ne $false) { throw 'Bad capabilities' }
           $online = @($cap.data.commands | Where-Object requiresNetwork)
-          if ($online.Count -ne 1 -or $online[0].name -ne 'update --check' -or !$online[0].readOnly) { throw 'Unexpected network operation' }
+          if ($online.Count -ne 2 -or $online[0].name -ne 'update --check' -or !$online[0].readOnly -or $online[1].name -ne 'update --from' -or $online[1].readOnly) { throw 'Unexpected network operation' }
           $skill = & "$dest/acf.exe" resource skill --json | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or !$skill.ok -or !$skill.data.content) { throw 'Missing embedded skill' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: archive-${{ matrix.target }}
+          name: archive-${{ matrix.slot }}-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
 
   inventory:
-    needs: build
+    needs: [metadata, build]
+    strategy:
+      matrix:
+        slot: ${{ fromJSON(needs.metadata.outputs.slots) }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -100,21 +111,25 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: archive-*
+          pattern: archive-${{ matrix.slot }}-*
           merge-multiple: true
           path: dist
       - run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          if [[ '${{ matrix.slot }}' == next ]]; then python3 scripts/rehearse_next.py; fi
           python3 scripts/release.py inventory --commit "$(git rev-parse HEAD)"
           (cd dist && sha256sum --check SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: unsigned-inventory
+          name: unsigned-inventory-${{ matrix.slot }}
           path: dist/*
           if-no-files-found: error
 
   attest:
-    needs: inventory
+    needs: [metadata, inventory]
+    strategy:
+      matrix:
+        slot: ${{ fromJSON(needs.metadata.outputs.slots) }}
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -124,7 +139,7 @@ jobs:
       # This job never checks out or executes product code.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: unsigned-inventory
+          name: unsigned-inventory-${{ matrix.slot }}
           path: dist
       - id: provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -135,12 +150,15 @@ jobs:
         run: cp -- "$BUNDLE" release.json.sigstore.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: manifest-attestation
+          name: manifest-attestation-${{ matrix.slot }}
           path: release.json.sigstore.json
           if-no-files-found: error
 
   verify:
     needs: [metadata, attest]
+    strategy:
+      matrix:
+        slot: ${{ fromJSON(needs.metadata.outputs.slots) }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -148,16 +166,17 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: unsigned-inventory
+          name: unsigned-inventory-${{ matrix.slot }}
           path: dist
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: manifest-attestation
+          name: manifest-attestation-${{ matrix.slot }}
           path: dist
       - env:
           VERSION: ${{ needs.metadata.outputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [[ '${{ matrix.slot }}' == next ]]; then VERSION=$(python3 scripts/rehearse_next.py --print-for "$VERSION"); fi
           args=(dist --version "$VERSION" --commit "$(git rev-parse HEAD)")
           if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
             # Main's authentic signature must not satisfy the release-tag policy.
@@ -167,13 +186,40 @@ jobs:
           python3 scripts/verify_release.py "${args[@]}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: release-candidate
+          name: ${{ matrix.slot == 'base' && 'release-candidate' || 'rehearsal-next' }}
           path: dist/*
           if-no-files-found: error
 
+  managed-smoke:
+    needs: [metadata, verify]
+    strategy:
+      matrix:
+        os: [ubuntu-22.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-candidate
+          path: base
+      - if: github.event_name == 'workflow_dispatch'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: rehearsal-next
+          path: next
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo build --locked --bin acf
+          python scripts/smoke_managed.py
+
   draft:
     if: github.event_name == 'push'
-    needs: verify
+    needs: managed-smoke
     runs-on: ubuntu-22.04
     permissions:
       contents: write

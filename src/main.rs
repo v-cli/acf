@@ -1,4 +1,5 @@
 //! Thin CLI adapter; the same runtime operations serve people and agent tools.
+mod managed;
 mod update;
 use acf_core::{Result, err, filename};
 use acf_runtime::{App, Roots};
@@ -64,12 +65,8 @@ struct Cli {
 enum Command {
     /// Show the ACF software and protocol versions.
     Version,
-    /// Explicitly query official ACF releases (requires --check; no installation).
-    Update {
-        /// Allow this one read-only GitHub Releases query. Never download or install an asset.
-        #[arg(long)]
-        check: bool,
-    },
+    /// Query official releases, or explicitly install/switch a signed local managed bundle.
+    Update(managed::UpdateArgs),
     /// List the operations supported by this build.
     Capabilities,
     /// Show where ACF stores local data and cache files.
@@ -366,6 +363,8 @@ fn capabilities() -> Value {
         ("version", "none"),
         ("capabilities", "none"),
         ("update --check", "none"),
+        ("update --from", "installation"),
+        ("update --rollback", "installation"),
         ("paths", "none"),
         ("resource", "none"),
         ("doc name", "none"),
@@ -412,7 +411,7 @@ fn capabilities() -> Value {
         "memory share-update",
         "run export",
     ];
-    json!({"platform":std::env::consts::OS,"commands":names.iter().map(|(name,w)|json!({"name":name,"writeScope":w,"readOnly":*w=="none","requiresNetwork":*name=="update --check"})).collect::<Vec<_>>(),"previewApply":preview_apply,"retrieval":"bounded-direct","storage":"sqlite-delete-journal","host":"explicit-cli-tool-call","injectionReceipts":false,"network":true,"networkByDefault":false,"executesProjectCode":false,"resources":RESOURCES.iter().map(|r|r.0).collect::<Vec<_>>()})
+    json!({"platform":std::env::consts::OS,"commands":names.iter().map(|(name,w)|json!({"name":name,"writeScope":w,"readOnly":*w=="none","requiresNetwork":matches!(*name,"update --check" | "update --from")})).collect::<Vec<_>>(),"previewApply":preview_apply,"retrieval":"bounded-direct","storage":"sqlite-delete-journal","host":"explicit-cli-tool-call","injectionReceipts":false,"network":true,"networkByDefault":false,"executesProjectCode":false,"resources":RESOURCES.iter().map(|r|r.0).collect::<Vec<_>>()})
 }
 fn switch_instructions(
     app: &App,
@@ -467,14 +466,10 @@ fn switch_instructions(
     app.instructions_change(install, policy, Some(token))
 }
 fn dispatch(cli: Cli) -> Result<Value> {
+    if let Command::Update(args) = cli.command {
+        return managed::execute(args);
+    }
     match &cli.command {
-        Command::Update { check: true } => return update::check(),
-        Command::Update { check: false } => {
-            return Err(err(
-                "invalid_arguments",
-                "Use acf update --check to query official releases; installation is not supported",
-            ));
-        }
         Command::Capabilities => return Ok(capabilities()),
         Command::Version => return Ok(json!({"version":VERSION,"protocol":"acf/1.0"})),
         Command::Paths => return Ok(json!(Roots::resolve()?)),

@@ -4,7 +4,7 @@ ACF is a local command-line tool for giving a coding agent the project files it 
 
 For example, if a task stopped just before a release, the next session can recover the planned next step **and** see whether the release instructions have changed since then. It does not have to trust yesterday's summary.
 
-**Status:** Linux and native Windows alpha, available from source. ACF works with ordinary directories; it does not require Git, an AI provider, or a background service. The CLI does not execute project code. All project operations and ordinary launches are offline. The only network operation is an explicitly requested `acf update --check`. It returns context to the caller; it cannot tell whether a model read or followed it.
+**Status:** Linux and native Windows alpha, available from source. ACF works with ordinary directories; it does not require Git, an AI provider, or a background service. The CLI does not execute project code. All project operations and ordinary launches are offline. Only explicit update operations may use the network: release discovery and verification of a local bundle's signing identity. It returns context to the caller; it cannot tell whether a model read or followed it.
 
 ## Portable release candidates (maintainer pilot)
 
@@ -32,13 +32,30 @@ sh ./install.sh "$HOME/.local/opt/acf-candidate"
 & "$env:LOCALAPPDATA\Programs\acf-candidate\acf.exe" --version
 ```
 
-The destination must be **new**. Both installers refuse to overwrite an existing directory, and do not register a package or change PATH. Run the installed executable directly or add its directory to your user PATH. To uninstall the candidate, remove just that install directory and any PATH entry you added; leave your project, data and cache alone. This pilot does not install updates or check for releases on startup.
+The destination must be **new**. Both installers refuse to overwrite an existing directory, and do not register a package or change PATH. Run the installed executable directly or add its directory to your user PATH. To uninstall the candidate, remove just that install directory and any PATH entry you added; leave your project, data and cache alone. These portable installations are **unmanaged**. They cannot be upgraded in place by ACF. No installation checks for releases on startup.
 
 ### Check for a newer version (explicit, read-only)
 
 Run `acf update --check` or `acf update --check --json` from any directory. Only this invocation authorizes an anonymous HTTPS metadata query to `api.github.com/repos/v-cli/acf/releases`. It needs no mount, project files, GitHub login or updater cache. No release asset is downloaded, verified or installed. No project path or command arguments are sent, proxies and redirects are not followed, and no source override is supported. Bare `acf update` returns an argument error without going online.
 
-Selection uses Cargo SemVer precedence on published `v<SemVer>` tags. Stable builds skip prereleases; preview builds consider both. `data.status` is `updateAvailable`, `upToDate`, or `noEligibleRelease` (including an empty listing); `installed` is always `false`. Transport errors, rate limits, invalid metadata or an incomplete bounded scan are errors, not evidence that you are up to date. JSON uses the existing `acf/1.0` envelope and a nonzero exit on error. In `capabilities`, `network: true` describes the whole binary, `networkByDefault: false` preserves default-off behavior, and only `update --check` has `requiresNetwork: true`. Agents must not initiate the check without an explicit request.
+Selection uses Cargo SemVer precedence on published `v<SemVer>` tags. Stable builds skip prereleases; preview builds consider both. `data.status` is `updateAvailable`, `upToDate`, or `noEligibleRelease` (including an empty listing); `installed` is always `false`. Transport errors, rate limits, invalid metadata or an incomplete bounded scan are errors, not evidence that you are up to date. JSON uses the existing `acf/1.0` envelope and a nonzero exit on error. In `capabilities`, `network: true` describes the whole binary, `networkByDefault: false` preserves default-off behavior, and only `update --check` and `update --from` (verification may refresh trust data) declare `requiresNetwork: true`. Agents must not initiate either without an explicit request.
+
+### Managed installation, local upgrade and rollback
+
+Start with a **separately trusted** ACF binary with this feature (e.g. build a reviewed checkout with `cargo build --locked --release`). Do not execute a program, installer or verifier from an unverified download. Obtain `$VERSION` and the full `$SHA` independently from the intended tag; place `release.json`, `release.json.sigstore.json` and this host's untouched `.tar.gz`/`.zip` together in `$BUNDLE`. The first install requires a **new absolute directory** under an existing private user-owned directory on a local filesystem (fixed local drive with user-only ACL on Windows). No elevation, automatic PATH edits or project access. Use a trusted PATH with Python 3.9+ (`python3` or Windows `python.exe`) and `gh` supporting `attestation verify`; do not include untrusted tools.
+
+```sh
+# Initial install: invoke the trusted bootstrap, not the extracted candidate.
+"$TRUSTED_ACF" update --install-root "$ROOT" --from "$BUNDLE" --to "$VERSION" --commit "$SHA" --yes
+"$ROOT/bin/acf" --version
+# Later: explicitly choose a newer local signed version and its independently known commit.
+"$ROOT/bin/acf" update --from "$NEXT_BUNDLE" --to "$NEXT_VERSION" --commit "$NEXT_SHA" --yes
+"$ROOT/bin/acf" update --rollback --yes
+```
+
+Use `bin/acf.exe` on Windows. Add **only** `<root>/bin` to PATH if desired. `--json` works on each operation. Manual Actions runs use a separate rehearsal root: pass `--rehearsal` on **all three** operations, using the run head SHA. Never use this flag for a tag installation. The bootstrap doesn't adopt old portable installs, Cargo or system binaries. A local bundle has to include the signed managed launcher; older portable-only archives are not eligible.
+
+The updater verifies a bounded private copy of the manifest, attestation and archive. It extracts only the two expected executables, checks the new `acf --version` and switches one `active` record under an exclusive update lock. It does not overwrite the launcher or any running executable. The previous generation is retained; rollback checks its hashes and runs its version check without `gh` or network. Failed verification, failed smoke, an in-use lock or failed activation leaves the old version active. An interrupted operation may leave an inactive generation or partial first-install directory. No automatic cleanup, launcher migration or power-loss recovery is promised. To uninstall, close running ACF processes, remove only this dedicated install root and its optional PATH entry. Leave all project files and ACF data/cache alone.
 
 ## Install from source
 

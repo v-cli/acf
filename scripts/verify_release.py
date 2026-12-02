@@ -25,7 +25,7 @@ def regular(path):
     return path
 
 
-def verify(directory, version, commit, rehearsal=False, target=None):
+def verify(directory, version, commit, rehearsal=False, target=None, gh='gh'):
     # Both expected values must come from the trusted tag/run, never the download.
     require(re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?', version), 'invalid expected version')
     require(re.fullmatch(r'[0-9a-f]{40}', commit), 'expected a full Git commit SHA')
@@ -40,12 +40,12 @@ def verify(directory, version, commit, rehearsal=False, target=None):
     with tempfile.TemporaryDirectory() as tmp:
         subject = Path(tmp, 'release.json')
         subject.write_bytes(raw)
-        subprocess.run(['gh', 'attestation', 'verify', str(subject), '--bundle', str(bundle),
+        subprocess.run([gh, 'attestation', 'verify', str(subject), '--bundle', str(bundle),
                         '--repo', REPO, '--hostname', 'github.com', '--cert-identity',
                         f'https://github.com/{REPO}/{WORKFLOW}@{ref}',
                         '--source-ref', ref, '--source-digest', commit, '--deny-self-hosted-runners',
                         '--cert-oidc-issuer', 'https://token.actions.githubusercontent.com',
-                        '--predicate-type', 'https://slsa.dev/provenance/v1'], check=True, cwd=tmp)
+                        '--predicate-type', 'https://slsa.dev/provenance/v1'], check=True, cwd=tmp, timeout=90)
 
     manifest = json.loads(raw)
     require(isinstance(manifest, dict) and type(manifest.get('schema')) is int and manifest['schema'] == 1
@@ -82,6 +82,6 @@ if __name__ == '__main__':
     args = parser.parse_args()
     try:
         verify(args.directory, args.version, args.commit, args.rehearsal, args.target)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f'Verification failed: {error}\n')
     print('Verified ACF ' + ('rehearsal' if args.rehearsal else 'tag build') + f' {args.version} ({args.commit})')
