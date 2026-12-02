@@ -25,7 +25,7 @@ def regular(path):
     return path
 
 
-def verify(directory, version, commit, rehearsal=False, target=None, gh='gh'):
+def verify(directory, version, commit, rehearsal=False, target=None, gh='gh', obtain_archive=None):
     # Both expected values must come from the trusted tag/run, never the download.
     require(re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?', version), 'invalid expected version')
     require(re.fullmatch(r'[0-9a-f]{40}', commit), 'expected a full Git commit SHA')
@@ -61,8 +61,12 @@ def verify(directory, version, commit, rehearsal=False, target=None, gh='gh'):
                 and type(entry.get('bytes')) is int and entry['bytes'] > 0
                 and isinstance(entry.get('sha256'), str) and re.fullmatch('[0-9a-f]{64}', entry['sha256']),
                 f'invalid signed asset metadata for {triple}')
-        if target is not None and triple != target:
-            continue
+    # Only signed, fully validated metadata can authorize the online caller to fetch bytes.
+    for triple in ([target] if target is not None else TARGETS):
+        entry = assets[triple]
+        filename = entry['file']
+        if obtain_archive is not None:
+            obtain_archive(filename, entry['bytes'])
         archive = regular(directory / filename)
         require(archive.stat().st_size == entry['bytes'], f'wrong size: {filename}')
         digest = hashlib.sha256()

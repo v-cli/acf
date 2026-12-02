@@ -56,7 +56,7 @@ fn transport_error(e: ureq::Error) -> acf_core::Error {
 }
 
 // Only the unit tests pass a different endpoint; the installed CLI has no source override.
-fn discover(current: &Version, endpoint: &str) -> Result<Value> {
+fn discover(current: &Version, endpoint: &str) -> Result<Option<Version>> {
     let deadline = Instant::now() + BUDGET;
     let agent: Agent = Agent::config_builder()
         .user_agent(concat!("acf/", env!("CARGO_PKG_VERSION")))
@@ -107,14 +107,7 @@ fn discover(current: &Version, endpoint: &str) -> Result<Value> {
             consider(&mut best, current, r);
         }
         if done {
-            let status = match &best {
-                None => "noEligibleRelease",
-                Some(v) if v.cmp_precedence(current).is_gt() => "updateAvailable",
-                _ => "upToDate",
-            };
-            return Ok(
-                json!({"current":current.to_string(),"latest":best.map(|v|v.to_string()),"channel":if current.pre.is_empty(){"stable"}else{"preview"},"source":"github","status":status,"installed":false}),
-            );
+            return Ok(best);
         }
     }
     Err(err(
@@ -123,9 +116,36 @@ fn discover(current: &Version, endpoint: &str) -> Result<Value> {
     ))
 }
 
-pub(super) fn check() -> Result<Value> {
+pub(super) struct Check {
+    current: Version,
+    latest: Option<Version>,
+}
+
+impl Check {
+    pub(super) fn newer(&self) -> Option<&Version> {
+        self.latest
+            .as_ref()
+            .filter(|v| v.cmp_precedence(&self.current).is_gt())
+    }
+    pub(super) fn report(&self, installed: bool) -> Value {
+        let status = if installed {
+            "upgraded"
+        } else if self.newer().is_some() {
+            "updateAvailable"
+        } else if self.latest.is_none() {
+            "noEligibleRelease"
+        } else {
+            "upToDate"
+        };
+        json!({"current":self.current.to_string(),"latest":self.latest.as_ref().map(ToString::to_string),
+            "channel":if self.current.pre.is_empty(){"stable"}else{"preview"},"source":"github","status":status,"installed":installed})
+    }
+}
+
+pub(super) fn check() -> Result<Check> {
     let current = Version::parse(super::VERSION).expect("Cargo package SemVer");
-    discover(&current, RELEASES)
+    let latest = discover(&current, RELEASES)?;
+    Ok(Check { current, latest })
 }
 
 #[cfg(test)]
@@ -180,9 +200,10 @@ mod tests {
                 let _ = s.write_all(body.as_bytes());
             }
         });
-        let result = discover(&Version::parse(version).unwrap(), &endpoint);
+        let current = Version::parse(version).unwrap();
+        let result = discover(&current, &endpoint);
         server.join().unwrap();
-        result
+        result.map(|latest| Check { current, latest }.report(false))
     }
     fn release(tag: &str, draft: bool, prerelease: bool) -> Value {
         json!({"tag_name":tag,"draft":draft,"prerelease":prerelease,"assets":[{"browser_download_url":"http://127.0.0.1:1/forbidden"}]})

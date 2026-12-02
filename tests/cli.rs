@@ -460,7 +460,13 @@ fn only_explicit_release_operations_can_use_the_network() {
         .iter()
         .filter(|v| v["requiresNetwork"] == true)
         .collect();
-    assert_eq!(online.len(), 2);
+    assert_eq!(online.len(), 3);
+    assert_eq!(online[2]["name"], "update --online");
+    assert_eq!(online[2]["readOnly"], false);
+    assert_eq!(
+        s.call(&["update", "--online", "--yes"], 1)["code"],
+        "unmanaged_install"
+    );
     assert_eq!(online[1]["name"], "update --from");
     assert_eq!(online[1]["writeScope"], "installation");
     assert_eq!(
@@ -474,6 +480,13 @@ fn only_explicit_release_operations_can_use_the_network() {
         &["update"][..],
         &["update", "--yes"],
         &["update", "--check", "--yes"],
+        &["update", "--online"],
+        &["update", "--online", "--yes", "--check"],
+        &["update", "--online", "--yes", "--rehearsal"],
+        &["update", "--online", "--yes", "--rollback"],
+        &[
+            "update", "--online", "--yes", "--from", ".", "--to", "1.0.0", "--commit", "bad",
+        ],
     ] {
         assert_eq!(s.call(args, 2)["code"], "invalid_arguments");
     }
