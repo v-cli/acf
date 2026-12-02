@@ -65,7 +65,7 @@ struct Cli {
 enum Command {
     /// Show the ACF software and protocol versions.
     Version,
-    /// Query official releases, or explicitly install/switch a signed local managed bundle.
+    /// Check releases or explicitly upgrade a managed installation from GitHub or a local bundle.
     Update(managed::UpdateArgs),
     /// List the operations supported by this build.
     Capabilities,
@@ -364,6 +364,7 @@ fn capabilities() -> Value {
         ("capabilities", "none"),
         ("update --check", "none"),
         ("update --from", "installation"),
+        ("update --online", "installation"),
         ("update --rollback", "installation"),
         ("paths", "none"),
         ("resource", "none"),
@@ -411,7 +412,7 @@ fn capabilities() -> Value {
         "memory share-update",
         "run export",
     ];
-    json!({"platform":std::env::consts::OS,"commands":names.iter().map(|(name,w)|json!({"name":name,"writeScope":w,"readOnly":*w=="none","requiresNetwork":matches!(*name,"update --check" | "update --from")})).collect::<Vec<_>>(),"previewApply":preview_apply,"retrieval":"bounded-direct","storage":"sqlite-delete-journal","host":"explicit-cli-tool-call","injectionReceipts":false,"network":true,"networkByDefault":false,"executesProjectCode":false,"resources":RESOURCES.iter().map(|r|r.0).collect::<Vec<_>>()})
+    json!({"platform":std::env::consts::OS,"commands":names.iter().map(|(name,w)|json!({"name":name,"writeScope":w,"readOnly":*w=="none","requiresNetwork":matches!(*name,"update --check" | "update --from" | "update --online")})).collect::<Vec<_>>(),"previewApply":preview_apply,"retrieval":"bounded-direct","storage":"sqlite-delete-journal","host":"explicit-cli-tool-call","injectionReceipts":false,"network":true,"networkByDefault":false,"executesProjectCode":false,"resources":RESOURCES.iter().map(|r|r.0).collect::<Vec<_>>()})
 }
 fn switch_instructions(
     app: &App,

@@ -6,9 +6,40 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from rehearse_next import next_version
 import release
+import verify_release
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'src'))
+import official
+
+
+def reject_main_for_online(nxt, version, current, sha):
+    # Only replay transport. Verify the real Sigstore bundle with the production tag policy.
+    target = 'x86_64-pc-windows-msvc' if os.name == 'nt' else 'x86_64-unknown-linux-gnu'
+    tag = 'v' + version
+    archive = f'acf-{version}-{target}' + verify_release.TARGETS[target][1]
+    meta = ['release.json', 'release.json.sigstore.json']
+    fetched = []
+    def replay(url, limit, dest=None):
+        if url == f'{official.API}/releases/tags/{tag}':
+            return dict(tag_name=tag,draft=False,prerelease='-' in version.split('+')[0],assets=[dict(name=n,state='uploaded') for n in [*meta,archive]])
+        if url == f'{official.API}/git/ref/tags/{tag}':
+            return dict(ref='refs/tags/'+tag,object=dict(type='commit',sha=sha))
+        name = url.rsplit('/',1)[1]; assert name in meta and dest.name == name
+        fetched.append(name); shutil.copyfile(nxt/name,dest)
+    with tempfile.TemporaryDirectory() as tmp, patch.object(official,'OfficialHTTP') as http:
+        http.return_value.get.side_effect = replay
+        try:
+            official.official_snapshot(SimpleNamespace(version=version,gh='gh'),Path(tmp),target,current,verify_release.verify)
+        except subprocess.CalledProcessError:
+            pass
+        else:
+            raise AssertionError('online verifier accepted a main signature')
+        assert fetched == meta
 
 
 def exercise():
@@ -50,6 +81,9 @@ def exercise():
         call(trusted, rollback, False, 'unmanaged_install')
         if pilot:
             new = next_version(old)
+            result = call(tool, ['update','--online','--yes'], False)
+            assert 'signature policy' in result['error']['message'], result
+            reject_main_for_online(nxt, new, old, sha)
             upgrade = ['update','--from',nxt,'--to',new,'--commit',sha,'--yes']
             call(tool, upgrade, False)  # rehearsal receipt is not a tag-install receipt
             wrong = upgrade.copy(); wrong[wrong.index(sha)] = '0'*40

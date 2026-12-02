@@ -199,7 +199,7 @@ def locked(root):
         yield
 
 
-def apply(a, verifier):
+def apply(a, verifier, online_snapshot=None):
     root, target = physical(a.root), host()
     binary, launcher = names(target)[:2]
     new = a.action == 'install'
@@ -207,10 +207,14 @@ def apply(a, verifier):
         need(root.parent.is_dir() and not os.path.lexists(root), 'install requires a NEW private root')
     else:
         receipt(root, target, a.rehearsal)  # no writes, external verification or staging for unknown installs
-    if a.action != 'rollback':
+    online = a.action in ('online', 'preflight')
+    if online:
+        need(not a.rehearsal and not a.bundle and not a.commit, 'online upgrade requires the official tag policy')
+    if a.action not in ('rollback', 'preflight'):
         precedence(a.version)
     def stage(tmp, old):
-        archive = checked_snapshot(a, tmp, target, verifier)
+        archive = (online_snapshot(a, tmp, target, old[0], verifier) if online
+                   else checked_snapshot(a, tmp, target, verifier))
         dest = tmp / 'payload'
         dest.mkdir()
         extract(archive, dest, target)
@@ -242,6 +246,8 @@ def apply(a, verifier):
             old = active(root)
             need(physical(a.running) == root / 'versions' / old[0] / binary, 'not the active managed executable')
             generation(root, old[0], target)
+            if a.action == 'preflight':
+                return
             if a.action == 'rollback':
                 need(len(old) == 2, 'no previous generation')
                 generation(root, old[1], target)
@@ -254,9 +260,9 @@ def apply(a, verifier):
                     stage(Path(tmp), old)
 
 
-def managed_main(verifier):
+def managed_main(verifier, online_snapshot, unavailable):
     p = argparse.ArgumentParser()
-    p.add_argument('action', choices=('install', 'upgrade', 'rollback'))
+    p.add_argument('action', choices=('install', 'upgrade', 'rollback', 'online', 'preflight'))
     for option in ('root', 'bundle', 'running'):
         p.add_argument('--' + option, type=Path, required=option == 'root')
     for option in ('version', 'commit', 'gh'):
@@ -264,6 +270,8 @@ def managed_main(verifier):
     p.add_argument('--rehearsal', action='store_true')
     a = p.parse_args()
     try:
-        apply(a, verifier)
+        apply(a, verifier, online_snapshot)
+    except unavailable as e:
+        p.exit(75, f'ACF official release unavailable: {e}\n')
     except (OSError, ValueError, KeyError, TypeError, EOFError, subprocess.SubprocessError, tarfile.TarError, zipfile.BadZipFile) as e:
         p.exit(1, f'ACF managed operation refused: {e}\n')
