@@ -17,8 +17,8 @@ use chrono::{SecondsFormat, Utc};
 use project::Project;
 use serde_json::{Value, json};
 use std::path::Path;
-pub use storage::Roots;
 use storage::{Connection, Mount};
+pub use storage::{NoticeRow, NoticeStore, Roots};
 use uuid::Uuid;
 fn time() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)

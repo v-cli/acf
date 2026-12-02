@@ -1,4 +1,4 @@
-"""Transport used ONLY by an explicitly approved upgrade, after managed receipt validation."""
+"""Official transport for authorized upgrades and separately opted-in, metadata-only notices."""
 import json
 import re
 import ssl
@@ -28,12 +28,12 @@ class AssetRedirect(HTTPRedirectHandler):
 
 
 class OfficialHTTP:
-    def __init__(self):
+    def __init__(self, budget=120):
         # No shell proxy, credentials, local git configuration, TLS key log, or source override.
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         tls.load_default_certs()
         self.opener = build_opener(ProxyHandler({}), HTTPSHandler(context=tls), AssetRedirect())
-        self.deadline = time.monotonic() + 120
+        self.deadline = time.monotonic() + budget
 
     def get(self, url, limit, dest=None, exact=False):
         def remaining():
@@ -96,17 +96,16 @@ def tag_commit(get, encoded, tag):
     raise ValueError('too many nested annotated tags')
 
 
-def official_snapshot(a, tmp, target, current, verifier):
-    # The managed transaction already validated SemVer, active generation and upgrade precedence.
-    tag = 'v' + a.version
+def official_metadata(version, tmp, target, current, get):
+    # Callers validate SemVer and ordering before constructing paths or selecting a candidate.
+    tag = 'v' + version
     encoded = quote(tag, safe='')
-    get = OfficialHTTP().get
     release = get(f'{API}/releases/tags/{encoded}', META_LIMIT)
     if (release['tag_name'] != tag or release['draft'] is not False or type(release['prerelease']) is not bool
             or ('-' not in current.split('+')[0] and release['prerelease'])):
         raise ValueError('ineligible official release')
     ext = '.zip' if target.endswith('msvc') else '.tar.gz'
-    archive = f'acf-{a.version}-{target}{ext}'
+    archive = f'acf-{version}-{target}{ext}'
     base = DOWNLOAD + encoded + '/'
     for name in ('release.json', 'release.json.sigstore.json', archive):
         matches = [x for x in release['assets'] if x['name'] == name]
@@ -115,6 +114,19 @@ def official_snapshot(a, tmp, target, current, verifier):
     sha = tag_commit(get, encoded, tag)  # never trust target_commitish or a SHA from the manifest
     for name, limit in [('release.json', 65536), ('release.json.sigstore.json', 1024 * 1024)]:
         get(base + name, limit, tmp / name)
+    return sha, archive, base
+
+
+def notice_manifest(tmp, version, current, target, gh, verifier):
+    sha, archive, _ = official_metadata(version, tmp, target, current, OfficialHTTP(12).get)
+    entry = verifier(tmp, version, sha, rehearsal=False, target=target, gh=gh, timeout=8)[target]
+    if entry['file'] != archive or not 0 < entry['bytes'] <= ARCHIVE_LIMIT:
+        raise ValueError('unsupported signed notice asset')
+
+
+def official_snapshot(a, tmp, target, current, verifier):
+    get = OfficialHTTP().get
+    sha, archive, base = official_metadata(a.version, tmp, target, current, get)
     def obtain(name, signed_bytes):
         if name != archive or not 0 < signed_bytes <= ARCHIVE_LIMIT:
             raise ValueError('unsupported signed asset or size')

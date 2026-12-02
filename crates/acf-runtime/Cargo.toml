@@ -33,5 +33,5 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_WindowsProgramming",
 ] }
 
-[target.'cfg(windows)'.dev-dependencies]
+[dev-dependencies]
 tempfile.workspace = true

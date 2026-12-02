@@ -10,12 +10,14 @@ dependencies = [
  "acf-runtime",
  "chrono",
  "clap",
+ "dirs-sys",
  "semver",
  "serde",
  "serde_json",
  "tempfile",
  "ureq",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -1,6 +1,8 @@
 //! User-owned state, disjoint from both the project and disposable cache.
+mod notices;
 use crate::project::Project;
 use acf_core::{Grant, Result, Scope, err};
+pub use notices::{NoticeRow, NoticeStore};
 use rusqlite::{Connection as SqlConnection, OpenFlags as F, OptionalExtension, params};
 use serde::Serialize;
 use std::{
@@ -154,6 +156,25 @@ fn open(
     app: i64,
     schema: &str,
 ) -> Result<Option<Connection>> {
+    open_with_timeout(
+        base,
+        path,
+        write,
+        create,
+        app,
+        schema,
+        Duration::from_secs(3),
+    )
+}
+fn open_with_timeout(
+    base: &Path,
+    path: &Path,
+    write: bool,
+    create: bool,
+    app: i64,
+    schema: &str,
+    timeout: Duration,
+) -> Result<Option<Connection>> {
     let Some(prepared) = platform::prepare(base, path, create)? else {
         return Ok(None);
     };
@@ -189,7 +210,7 @@ fn open(
         F::SQLITE_OPEN_READ_ONLY
     };
     let c = SqlConnection::open_with_flags(path, flags | F::SQLITE_OPEN_NOFOLLOW).map_err(db)?;
-    c.busy_timeout(Duration::from_secs(3)).map_err(db)?;
+    c.busy_timeout(timeout).map_err(db)?;
     c.execute_batch("PRAGMA trusted_schema=OFF;").map_err(db)?;
     if create && !exists {
         c.execute_batch("BEGIN IMMEDIATE").map_err(db)?;

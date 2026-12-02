@@ -4,7 +4,7 @@ ACF is a local command-line tool for giving a coding agent the project files it 
 
 For example, if a task stopped just before a release, the next session can recover the planned next step **and** see whether the release instructions have changed since then. It does not have to trust yesterday's summary.
 
-**Status:** Linux and native Windows alpha, available from source. ACF works with ordinary directories; it does not require Git, an AI provider, or a background service. The CLI does not execute project code. All project operations and ordinary launches are offline. Only explicit update operations may use the network: release discovery, verification of a local bundle's signing identity, or a separately approved official online upgrade. It returns context to the caller; it cannot tell whether a model read or followed it.
+**Status:** Linux and native Windows alpha, available from source. ACF works with ordinary directories; it does not require Git, an AI provider, or a background service. The CLI does not execute project code. Project operations do not need network access. Ordinary launches are offline by default. In addition to one-time explicit update operations, a user can separately authorize recurring, metadata-only release notices on interactive launches. It returns context to the caller; it cannot tell whether a model read or followed it.
 
 ## Portable release candidates (maintainer pilot)
 
@@ -32,13 +32,21 @@ sh ./install.sh "$HOME/.local/opt/acf-candidate"
 & "$env:LOCALAPPDATA\Programs\acf-candidate\acf.exe" --version
 ```
 
-The destination must be **new**. Both installers refuse to overwrite an existing directory, and do not register a package or change PATH. Run the installed executable directly or add its directory to your user PATH. To uninstall the candidate, remove just that install directory and any PATH entry you added; leave your project, data and cache alone. These portable installations are **unmanaged**. They cannot be upgraded in place by ACF. No installation checks for releases on startup.
+The destination must be **new**. Both installers refuse to overwrite an existing directory, and do not register a package or change PATH. Run the installed executable directly or add its directory to your user PATH. To uninstall the candidate, remove just that install directory and any PATH entry you added; leave your project, data and cache alone. These portable installations are **unmanaged**. They cannot be upgraded in place by ACF. Installing ACF does not enable startup checks.
 
 ### Check for a newer version (explicit, read-only)
 
 Run `acf update --check` or `acf update --check --json` from any directory. This invocation authorizes only an anonymous HTTPS metadata query to `api.github.com/repos/v-cli/acf/releases`. It needs no mount, project files, GitHub login or updater cache. No release asset is downloaded, verified or installed. No project path or command arguments are sent, proxies and redirects are not followed, and no source override is supported. Bare `acf update` returns an argument error without going online.
 
 Selection uses Cargo SemVer precedence on published `v<SemVer>` tags. Stable builds skip prereleases; preview builds consider both. `data.status` is `updateAvailable`, `upToDate`, or `noEligibleRelease` (including an empty listing); `installed` is always `false`. Transport errors, rate limits, invalid metadata or an incomplete bounded scan are errors, not evidence that you are up to date. JSON uses the existing `acf/1.0` envelope and a nonzero exit on error. In `capabilities`, `network: true` describes the whole binary, `networkByDefault: false` preserves default-off behavior, and only `update --check`, `update --from` (verification may refresh trust data) and `update --online` declare `requiresNetwork: true`. Agents must not initiate these operations without an explicit request.
+
+### Optional interactive release notices (default: off)
+
+`acf update --reminders status` reads your saved preference. **Only `acf update --reminders on --yes` authorizes recurring background network checks.** The setting command itself is offline. Enable it from a working directory and project outside the user state tree (neither may contain that tree). `--check`, installation, and `--online --yes` do not grant this permission. Revoke it with `acf update --reminders off` (also clears cached notices and invalidates outstanding refresh tickets). A request already in flight may finish, but its result cannot repopulate the cache after revocation. `VCLI_NO_UPDATE_CHECK=1` temporarily suppresses both output and implicit checks without changing consent or explicit update commands.
+
+With consent, an interactive command reads a small per-version cache and can print one line on **stderr**. A cold/stale cache may schedule one short-lived background process; the command does not wait for GitHub. Successful results last 24 hours, failures back off for one hour, and previously verified notices expire after seven days. For a new version the helper verifies the official tag, commit and signed platform manifest **without requesting the archive**. No confirmation prompt, installation or background service. Missing tools, bad signatures or network failures never fail your command. Use `acf update --check` for an immediate read-only answer.
+
+The helper does not inherit your shell PATH, credentials, proxy configuration, project arguments or working directory. Positive notices require a standard installation of Python 3.9+ and `gh` (`/usr/bin` or `/usr/local/bin` on GNU/Linux x64; conventional Program Files/per-user Python 3 directories and Program Files/GitHub CLI on Windows x64). Nonstandard tool locations can mean no notice. CI, any redirected standard stream, `--json`, `--non-interactive`, help, version, capabilities and all explicit update commands skip the startup mechanism. So do isolated runs with `ACF_DATA_HOME` or `ACF_CACHE_HOME` set. Consent and verified metadata live in a dedicated `release-notices/notices.sqlite` in the default OS user ACF data directory, never in a mount, the project config, or a redirected ACF storage root. Status/off on a fresh system create no state.
 
 ### Online upgrade (existing tag-based managed installations only)
 

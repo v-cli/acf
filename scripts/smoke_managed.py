@@ -40,6 +40,17 @@ def reject_main_for_online(nxt, version, current, sha):
         else:
             raise AssertionError('online verifier accepted a main signature')
         assert fetched == meta
+    # The notice verifier is a different entry point: no archive callback or activation code.
+    fetched.clear()
+    with tempfile.TemporaryDirectory() as tmp, patch.object(official,'OfficialHTTP') as http:
+        http.return_value.get.side_effect = replay
+        try:
+            official.notice_manifest(Path(tmp),version,current,target,'gh',verify_release.verified_manifest)
+        except subprocess.CalledProcessError:
+            pass
+        else:
+            raise AssertionError('notice verifier accepted a main signature')
+        assert fetched == meta
 
 
 def exercise():
