@@ -134,7 +134,8 @@ mod tests {
     fn consent_ticket_replay_and_revocation() {
         let tmp = tempfile::tempdir().unwrap();
         let store = NoticeStore {
-            dir: tmp.path().join("owned"),
+            // Match locate(): Windows TEMP can contain an 8.3 alias, not a safe storage root.
+            dir: platform::normalize(&tmp.path().join("owned")).unwrap(),
         };
         let v = "1.0.0";
         assert!(store.observe(v).unwrap().is_none());
