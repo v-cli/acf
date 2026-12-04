@@ -28,6 +28,10 @@ jobs:
         run: |
           args=()
           if [[ $GITHUB_EVENT_NAME == push ]]; then
+            if [[ ${GITHUB_REF_PROTECTED:-false} != true ]]; then
+              echo 'Official releases require a protected version tag' >&2
+              exit 1
+            fi
             args=(--tag "$REF_NAME")
           elif [[ $GITHUB_REF != refs/heads/main ]]; then
             echo 'Signed rehearsals must run from main' >&2
