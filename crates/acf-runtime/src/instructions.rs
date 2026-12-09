@@ -1,6 +1,6 @@
-//! Optional host entry point. Ownership is limited to an exact, versioned block;
-//! neither project attachment nor a database is required.
-use crate::{App, project::LIMIT};
+//! Optional, editable host instructions. Only intact templates are replaced or
+//! removed automatically. No project attachment or database is required.
+use crate::{App, markdown, project::LIMIT};
 use acf_core::{Result, err, hash};
 use serde_json::{Value, json};
 
@@ -22,19 +22,46 @@ const POLICIES: [(&str, &str); 3] = [
 ];
 
 // Keep released templates intact so old blocks can still be verified and removed.
-const CURRENT: (&str, &str) = ("v3", include_str!("instructions-v3.md"));
-const VERSIONS: [(&str, &str); 3] = [
+const CURRENT: (&str, &str) = (
+    "v5",
+    concat!(
+        include_str!("instructions-v3.md"),
+        "- Start each new document with YAML front matter. Pass `--title` and `--summary` to `acf doc name` and copy `data.frontmatter` to the very top, before the heading. Use a short summary of the purpose and key findings, without secrets or unapproved information. Preserve existing metadata on edits.\n",
+    ),
+);
+const VERSIONS: [(&str, &str); 5] = [
     ("v1", include_str!("instructions-v1.md")),
     ("v2", include_str!("instructions-v2.md")),
+    ("v3", include_str!("instructions-v3.md")),
+    ("v4", include_str!("instructions-v3.md")),
     CURRENT,
 ];
+
+fn editable(version: &str) -> bool {
+    matches!(version, "v4" | "v5")
+}
+
+fn file_metadata() -> String {
+    markdown::frontmatter(
+        "title: \"ACF project instructions\"\nkind: instructions\nsummary: \"Project workflow, approval boundaries, and Markdown conventions for agents.\"",
+    )
+}
 
 fn block((version, template): (&str, &str), policy: &str, created: bool, nl: &str) -> String {
     let origin = if created { "created" } else { "existing" };
     let scope = POLICIES.iter().find(|(p, _)| *p == policy).unwrap().1;
     let body = template.replace("\r\n", "\n").replace("{{scope}}", scope);
-    let digest = hash(format!("{version}:{origin}:{policy}\n{body}").as_bytes());
-    format!("<!-- {TAG} {version} {origin} {policy} {digest} -->\n{body}{END}\n").replace('\n', nl)
+    let metadata = if editable(version) {
+        if policy == "read-only" {
+            String::new()
+        } else {
+            format!(" {policy}")
+        }
+    } else {
+        let digest = hash(format!("{version}:{origin}:{policy}\n{body}").as_bytes());
+        format!(" {policy} {digest}")
+    };
+    format!("<!-- {TAG} {version} {origin}{metadata} -->\n{body}{END}\n").replace('\n', nl)
 }
 
 // Return a byte boundary without normalizing the original file.
@@ -93,10 +120,18 @@ impl Managed {
             "existing" => false,
             _ => return None,
         };
-        let name = fields.next()?;
+        let name = if editable(version.0) {
+            match (fields.next(), fields.next()) {
+                (None, None) => "read-only",
+                (Some(name @ ("private" | "shared")), None) => name,
+                _ => return None,
+            }
+        } else {
+            fields.next()?
+        };
         let (policy, _) = POLICIES.iter().find(|(p, _)| *p == name)?;
         let (body, suffix) = rest.split_once(END)?;
-        if !body.ends_with('\n') {
+        if !body.ends_with('\n') || body.len() < header.len() + 1 {
             return None;
         }
         let start = prefix.len();
@@ -128,7 +163,7 @@ fn inspect(text: &str) -> Result<Option<Managed>> {
     let pos = body_offset(text)?;
     if let Some(b) = Managed::locate(text)
         && b.start == pos
-        && text[b.start..b.end] == b.expected()
+        && (editable(b.version.0) || text[b.start..b.end] == b.expected())
     {
         return Ok(Some(b));
     }
@@ -155,9 +190,15 @@ impl App {
         let text = text.as_deref().unwrap_or_default();
         match inspect(text) {
             Ok(Some(b)) => {
-                data["state"] = json!("installed");
-                data["policy"] = json!(b.policy);
                 data["block_version"] = json!(b.version.0);
+                if text[b.start..b.end] == b.expected() {
+                    data["state"] = json!("installed");
+                    data["policy"] = json!(b.policy);
+                } else {
+                    data["state"] = json!("customized");
+                    data["review"] =
+                        json!({"expected":b.expected(), "current":&text[b.start..b.end]});
+                }
             }
             Ok(None) => (),
             Err(e) => {
@@ -207,10 +248,35 @@ impl App {
             }
         });
         let created = old.map_or(original.is_none(), |b| b.created);
-        let replacement = if install {
+        let customized = old.is_some_and(|b| text[start..end] != b.expected());
+        let mut replacement = if customized {
+            if !install || policy.is_some_and(|p| Some(p) != old.map(|b| b.policy)) {
+                return Err(err(
+                    "instructions_conflict",
+                    "Custom instructions were preserved. Edit or remove the block directly in the instruction file.",
+                ));
+            }
+            text[start..end].to_owned()
+        } else if install {
             block(CURRENT, selected, created, nl)
         } else {
             String::new()
+        };
+        let effective_policy = (install && !customized).then_some(selected);
+        let metadata = file_metadata().replace('\n', nl);
+        let start = if install
+            && created
+            && start == 0
+            && !customized
+            && (original.is_none() || old.is_some_and(|b| b.version.0 != CURRENT.0))
+        {
+            replacement.insert_str(0, &metadata);
+            start
+        } else if !install && created && text[..start] == metadata {
+            // Remove only our unchanged metadata. Keep any edited or user-owned prefix.
+            0
+        } else {
+            start
         };
         let mut after = text.to_owned();
         after.replace_range(start..end, &replacement);
@@ -236,7 +302,7 @@ impl App {
         } else {
             "instructions.remove"
         };
-        let details = json!({"path":path,"change":change,"original_sha256":original.as_ref().map(|s| hash(s.as_bytes())),"offset_bytes":start,"before":&text[start..end],"after":replacement,"policy":install.then_some(selected),"host_filename_notice":(path!="AGENTS.md").then_some("Some hosts require AGENTS.md with that exact spelling.")});
+        let details = json!({"path":path,"change":change,"original_sha256":original.as_ref().map(|s| hash(s.as_bytes())),"offset_bytes":start,"before":&text[start..end],"after":replacement,"policy":effective_policy,"customized":customized,"host_filename_notice":(path!="AGENTS.md").then_some("Some hosts require AGENTS.md with that exact spelling.")});
         if let Some(pre) = self.guard(action, &details, apply)? {
             return Ok(pre);
         }
@@ -245,7 +311,7 @@ impl App {
                 .write_instructions(&path, original.as_deref(), after)?;
         }
         Ok(
-            json!({"operation":action,"path":path,"change":change,"applied":true,"state":if install {"installed"} else {"absent"},"policy":install.then_some(selected)}),
+            json!({"operation":action,"path":path,"change":change,"applied":true,"state":if customized {"customized"} else if install {"installed"} else {"absent"},"policy":effective_policy}),
         )
     }
 }

@@ -5,7 +5,7 @@ mod update;
 use acf_core::{Result, err, filename};
 use acf_runtime::{App, Roots};
 use chrono::{NaiveDate, Utc};
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 use std::{
     io::{self, IsTerminal, Write},
@@ -79,12 +79,24 @@ enum Command {
     Status,
     /// Identify project files to consider before granting access.
     Inspect,
+    /// Set up a project with default read grants. Without flags, show setup help.
+    #[command(
+        long_about = "Initialize the current project (or --project) and register a local mount.\n\nDefault read grants: README.md, docs/, and .docs/. Files and folders need not exist yet and are not created. Use context build --path to select a file inside a granted folder; ACF does not scan it. Project instructions are separate (acf on).",
+        after_help = "Quick setup: acf init --yes\nReview first: acf init --preview --json, then acf init --apply <token> --yes\nReview grants: acf status --json\nAdd a grant: acf node attach --source README.md --source docs/ --source .docs/ --source path/to/file.md --json\n  Attach replaces all grants. Keep all existing --source and --rule entries you still need.\n  Apply the reviewed list by repeating it with --apply <token> --yes. See acf node attach --help."
+    )]
+    Init {
+        /// Show the proposed declaration and grants without writing.
+        #[arg(long, conflicts_with = "yes")]
+        preview: bool,
+        #[command(flatten)]
+        write: SwitchArgs,
+    },
     /// Check for source changes or refresh cached fingerprints.
     #[command(subcommand)]
     Index(Index),
     /// Read an embedded resource without installing it.
     Resource { name: String },
-    /// Name new Markdown documents under docs/ or .docs/ without writing files.
+    /// Prepare names and front matter for Markdown under docs/ or .docs/ without writing files.
     #[command(subcommand)]
     Doc(Doc),
     /// Manage the optional English ACF block in project agent instructions.
@@ -134,7 +146,7 @@ struct SwitchArgs {
 }
 #[derive(Args)]
 struct InstructionPolicy {
-    /// Standing write authorization (default: retain current policy, or read-only on first install).
+    /// Standing permission to persist ACF records (default: require separate approval on first install). Does not restrict editing AGENTS.md.
     #[arg(long, value_parser = ["read-only", "private", "shared"])]
     policy: Option<String>,
 }
@@ -154,7 +166,7 @@ enum Instructions {
 }
 #[derive(Subcommand)]
 enum Doc {
-    /// Return a filename using the same convention as shared knowledge.
+    /// Return a filename and starter YAML front matter without writing files.
     Name {
         /// Meaningful ASCII PascalCase keywords (1–64 characters).
         #[arg(long)]
@@ -165,6 +177,12 @@ enum Doc {
         /// Optional lowercase ASCII alphanumeric suffix (1–16 characters) for a collision.
         #[arg(long)]
         collision_key: Option<String>,
+        /// Human-readable title; defaults to the filename keywords.
+        #[arg(long)]
+        title: Option<String>,
+        /// Short description of the document's purpose and key findings.
+        #[arg(long)]
+        summary: Option<String>,
     },
 }
 #[derive(Subcommand)]
@@ -175,7 +193,7 @@ enum Node {
     Attach {
         #[arg(long)]
         external: bool,
-        /// Exact readable project-relative text path; repeatable. Replaces the grant list.
+        /// Readable project-relative text path, or docs/ or .docs/ for on-demand reads. Repeatable; replaces the grant list.
         #[arg(long)]
         source: Vec<String>,
         /// Always included; failure or insufficient budget blocks the request.
@@ -378,6 +396,7 @@ fn capabilities() -> Value {
         ("doc name", "none"),
         ("status", "none"),
         ("inspect", "none"),
+        ("init", "project"),
         ("instructions status", "none"),
         ("instructions install", "project"),
         ("instructions remove", "project"),
@@ -407,6 +426,7 @@ fn capabilities() -> Value {
         ("run list", "none"),
     ];
     let preview_apply = [
+        "init",
         "instructions install",
         "instructions remove",
         "on",
@@ -473,13 +493,41 @@ fn switch_instructions(
     })?;
     app.instructions_change(install, policy, Some(token))
 }
+fn init_project(app: &App, write: SwitchArgs) -> Result<Value> {
+    let mut result = app.init_project(write.apply.as_deref())?;
+    if write.yes && write.apply.is_none() {
+        let token = result["preview_token"].as_str().unwrap();
+        result = app.init_project(Some(token))?;
+    }
+    result["next_steps"] = json!({
+        "status": "acf status --json",
+        "attach_help": "acf node attach --help",
+        "add_grant_example": "acf node attach --source README.md --source docs/ --source .docs/ --source path/to/file.md --json",
+        "apply": "Attach replaces all grants. Retain existing --source and --rule entries, then repeat the reviewed command with --apply <token> --yes.",
+        "read_doc_example": "acf context build --goal 'Review project documentation' --path docs/overview.md",
+    });
+    Ok(result)
+}
 fn dispatch(cli: Cli) -> Result<Value> {
+    if matches!(&cli.command, Command::Init { preview: false, write } if !write.yes) {
+        let mut cmd = Cli::command();
+        cmd.build();
+        let help = cmd
+            .find_subcommand_mut("init")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+        return Ok(json!({"init_help":help}));
+    }
     if let Command::Update(args) = cli.command {
         return managed::execute(args, &cli.project);
     }
     if !cli.json
         && !cli.non_interactive
-        && !matches!(&cli.command, Command::Capabilities | Command::Version)
+        && !matches!(
+            &cli.command,
+            Command::Capabilities | Command::Version | Command::Init { .. }
+        )
     {
         notices::startup(&cli.project);
     }
@@ -498,6 +546,8 @@ fn dispatch(cli: Cli) -> Result<Value> {
             keywords,
             created_date,
             collision_key,
+            title,
+            summary,
         }) => {
             let date = match created_date {
                 Some(raw) => (raw.len() == 8 && raw.bytes().all(|b| b.is_ascii_digit()))
@@ -509,7 +559,14 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 None => Utc::now().date_naive(),
             };
             let name = filename(date, keywords, collision_key.as_deref())?;
-            return Ok(json!({"filename":name,"created_date":date.format("%Y%m%d").to_string()}));
+            let frontmatter = acf_runtime::document_frontmatter(
+                title.as_deref().unwrap_or(keywords),
+                summary.as_deref(),
+                date,
+            )?;
+            return Ok(
+                json!({"filename":name,"created_date":date.format("%Y%m%d").to_string(),"frontmatter":frontmatter}),
+            );
         }
         _ => (),
     }
@@ -517,6 +574,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
     match cli.command {
         Command::Status => a.status(),
         Command::Inspect => a.inspect(),
+        Command::Init { write, .. } => init_project(&a, write),
         Command::Instructions(Instructions::Status) => a.instructions_status(),
         Command::On { policy, switch } => switch_instructions(
             &a,
@@ -691,6 +749,8 @@ fn main() -> ExitCode {
     };
     let out = if machine {
         json!({"tool":"acf","toolVersion":VERSION,"protocolVersion":"acf/1.0","requestId":Uuid::new_v4(),"ok":code==0,"data":data,"error":error,"warnings":[]}).to_string()
+    } else if let Some(help) = data["init_help"].as_str() {
+        help.trim_end().to_owned()
     } else if code == 0 {
         serde_json::to_string_pretty(&data).unwrap()
     } else {

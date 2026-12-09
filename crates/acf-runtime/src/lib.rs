@@ -4,6 +4,7 @@ compile_error!("ACF supports Linux and Windows");
 mod export;
 mod index;
 mod instructions;
+mod markdown;
 mod memory;
 mod project;
 mod routes;
@@ -12,8 +13,11 @@ mod shared_update;
 mod storage;
 #[cfg(windows)]
 mod winfs;
-use acf_core::{Evidence, Input, Memory, Result, RunRecord, Scope, TaskState, err, hash, plan};
+use acf_core::{
+    Evidence, Grant, Input, Memory, Result, RunRecord, Scope, TaskState, err, hash, plan,
+};
 use chrono::{SecondsFormat, Utc};
+pub use markdown::document_frontmatter;
 use project::Project;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -167,6 +171,59 @@ impl App {
         }
         Ok(json!({"applied":true,"node":self.p.init()?}))
     }
+    /// Initialize an unregistered project and attach the default read grants.
+    /// A valid declaration without a mount can be reused after an interrupted init.
+    pub fn init_project(&self, apply: Option<&str>) -> Result<Value> {
+        let grants = project::grants(&project::DEFAULT_SOURCES.map(String::from), &[])?;
+        let prepare = |db: Option<&rusqlite::Connection>| -> Result<_> {
+            if self.lookup(db)?.is_some() {
+                return Err(err(
+                    "mount_conflict",
+                    "Project is already registered. Use acf status and acf node attach --help to review or change grants.",
+                ));
+            }
+            let node = self.p.node()?;
+            let details = json!({
+                "declaration_path": ".acf/node.toml",
+                "create_declaration": node.is_none(),
+                "existing_declaration": node,
+                "grants": grants,
+            });
+            Ok((node, details))
+        };
+        let r = self.registry(false)?;
+        let (_, details) = prepare(r.as_deref())?;
+        if let Some(pre) = self.guard("init", &details, apply)? {
+            return Ok(pre);
+        }
+        drop(r);
+        let mut c = self.paths.registry(true, true)?.unwrap();
+        let tx = c
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(storage::db)?;
+        let (node, details) = prepare(Some(&tx))?;
+        self.guard("init", &details, apply)?;
+        let node = match node {
+            Some(node) => node,
+            None => self.p.init()?,
+        };
+        if self.p.node()?.map(|n| n.node_id) != Some(node.node_id) {
+            return Err(err("stale_preview", "Node declaration changed"));
+        }
+        let m = Mount {
+            scope: Scope {
+                node_id: node.node_id,
+                mount_id: Uuid::new_v4(),
+            },
+            external: false,
+            identity: self.p.identity.clone(),
+            active: true,
+            grants,
+        };
+        storage::register(&tx, &self.p, &m)?;
+        tx.commit().map_err(storage::db)?;
+        Ok(json!({"operation":"init","applied":true,"node":node,"mount":m}))
+    }
     pub fn attach(
         &self,
         external: bool,
@@ -195,11 +252,27 @@ impl App {
                 ));
             }
             let mut refs = vec![];
+            let mut unavailable = vec![];
             for g in &grants {
-                refs.push(self.p.source(&g.path)?.1)
+                if project::directory_grant(&g.path) {
+                    continue;
+                }
+                match self.p.source(&g.path) {
+                    Ok((_, evidence)) => refs.push(evidence),
+                    // Init grants README.md even before it exists. Retaining this
+                    // optional grant does not increase the current permissions.
+                    Err(_)
+                        if g.path == "README.md"
+                            && !g.required
+                            && old.as_ref().is_some_and(|m| m.grants.contains(g)) =>
+                    {
+                        unavailable.push(&g.path);
+                    }
+                    Err(e) => return Err(e),
+                }
             }
             Ok(
-                json!({"external":external,"node":node,"previous":old,"replacement_grants":grants,"reviewed_sources":refs}),
+                json!({"external":external,"node":node,"previous":old,"replacement_grants":grants,"reviewed_sources":refs,"unavailable_sources":unavailable}),
             )
         };
         let r = self.registry(false)?;
@@ -262,7 +335,7 @@ impl App {
         }
         let mut refs = Vec::new();
         for p in paths {
-            if !m.grants.iter().any(|g| g.path == *p) {
+            if !project::is_granted(&m.grants, p) {
                 return Err(err(
                     "not_granted",
                     "Evidence is not in this mount's source grants",
@@ -286,7 +359,8 @@ impl App {
             return Err(err("limit", "Maximum context body budget is 256 KiB"));
         }
         let (_lock, m) = self.active(false)?;
-        if focus.iter().any(|f| !m.grants.iter().any(|g| g.path == *f)) {
+        texts(focus)?;
+        if focus.iter().any(|f| !project::is_granted(&m.grants, f)) {
             return Err(err("not_granted", "Target not in source grants"));
         }
         let mut ins = vec![];
@@ -298,11 +372,24 @@ impl App {
         } else {
             (Default::default(), None)
         };
-        for g in &m.grants {
-            if g.path == routes::PATH {
-                continue;
-            }
-            let mut g = g.clone();
+        // Directory grants authorize explicitly named files, not enumeration.
+        let mut selected: std::collections::BTreeMap<_, _> = m
+            .grants
+            .iter()
+            .filter(|g| !project::directory_grant(&g.path) && g.path != routes::PATH)
+            .map(|g| (g.path.clone(), g.clone()))
+            .collect();
+        for path in focus
+            .iter()
+            .chain(routed.keys())
+            .filter(|p| p.as_str() != routes::PATH)
+        {
+            selected.entry(path.clone()).or_insert_with(|| Grant {
+                path: path.clone(),
+                required: false,
+            });
+        }
+        for mut g in selected.into_values() {
             g.required |= routed.get(&g.path).copied().unwrap_or(false);
             match self.p.source(&g.path) {
                 Ok((text, evidence)) => {
@@ -458,7 +545,7 @@ impl App {
         let mut visible = vec![];
         let mut withheld = false;
         for e in refs {
-            if !m.grants.iter().any(|g| g.path == e.path) {
+            if !project::is_granted(&m.grants, &e.path) {
                 withheld = true;
                 continue;
             }
@@ -600,16 +687,19 @@ impl App {
             }
         }
         let path = format!(".acf/knowledge/{folder}/{name}");
-        let details = json!({"mount":m.scope,"create":path,"title":title,"kind":kind,"body":body,"status":"candidate","visibility":"project"});
+        let summary = markdown::summary(body);
+        let details = json!({"mount":m.scope,"create":path,"title":title,"kind":kind,"summary":summary,"body":body,"status":"candidate","visibility":"project"});
         if let Some(pre) = self.guard("memory.share-new", &details, apply)? {
             return Ok(pre);
         }
         let id = Uuid::new_v4();
-        let md = format!(
-            "---\nschema: acf.memory\nschema_version: 1\nid: \"{id}\"\ncreated_at: \"{at}\"\nupdated_at: \"{at}\"\nrevision: 1\nkind: {kind}\ntitle: {}\nstatus: candidate\nvisibility: project\nscope:\n  node_id: \"{}\"\nsources: []\nverification:\n  method: null\n  checked_at: null\n  checked_by: null\n---\n\n{body}\n",
-            json!(title),
+        let header = markdown::frontmatter(&format!(
+            "schema: acf.memory\nschema_version: 1\nid: \"{id}\"\ncreated_at: \"{at}\"\nupdated_at: \"{at}\"\nrevision: 1\nkind: {kind}\ntitle: {}\nsummary: {}\nstatus: candidate\nvisibility: project\nscope:\n  node_id: \"{}\"\nsources: []\nverification:\n  method: null\n  checked_at: null\n  checked_by: null",
+            markdown::scalar(title),
+            markdown::scalar(&summary),
             m.scope.node_id
-        );
+        ));
+        let md = format!("{header}\n{body}\n");
         self.p.publish("knowledge", folder, &name, &md)?;
         Ok(json!({"applied":true,"id":id,"path":path,"revision":1}))
     }

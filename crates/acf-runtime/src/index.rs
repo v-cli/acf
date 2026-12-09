@@ -1,6 +1,6 @@
 //! Drift index, not a second source of truth. Store fingerprints only; deleted
 //! or revoked source names are never disclosed by status.
-use crate::{App, storage::db};
+use crate::{App, project, storage::db};
 use acf_core::Result;
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -24,7 +24,11 @@ impl App {
         let mut changes = vec![];
         let mut unavailable = vec![];
         let mut current = BTreeMap::new();
-        for g in &m.grants {
+        for g in m
+            .grants
+            .iter()
+            .filter(|g| !project::directory_grant(&g.path))
+        {
             match self.p.source(&g.path) {
                 Ok((_, e)) => {
                     if previous.get(&g.path) != Some(&e.sha256) {

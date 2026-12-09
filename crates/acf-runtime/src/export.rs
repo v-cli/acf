@@ -1,4 +1,4 @@
-use crate::{App, storage, text, time};
+use crate::{App, markdown, storage, text, time};
 use acf_core::{Result, err, filename};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -45,23 +45,29 @@ impl App {
             }
         }
         let path = format!(".acf/records/runs/{name}");
-        let details = json!({"create":path,"node_id":m.scope.node_id,"task_id":run["task_id"],"source_run_id":id,"source_revision":run["revision"],"created_at":run["created_at"],"updated_at":run["updated_at"],"reported_outcome":run["outcome"],"needs_review":v["needs_review"],"public_summary":summary,"visibility":"project"});
+        let excerpt = markdown::summary(summary);
+        let details = json!({"summary":excerpt,"create":path,"node_id":m.scope.node_id,"task_id":run["task_id"],"source_run_id":id,"source_revision":run["revision"],"created_at":run["created_at"],"updated_at":run["updated_at"],"reported_outcome":run["outcome"],"needs_review":v["needs_review"],"public_summary":summary,"visibility":"project"});
         if let Some(pre) = self.guard("run.export", &details, apply)? {
             return Ok(pre);
         }
-        let note = format!(
-            "---\nschema: acf.run-report\nschema_version: 1\nsource_run_id: \"{id}\"\ncreated_at: {}\nupdated_at: {}\nsource_revision: {}\ntask_id: {}\ntitle: {}\nvisibility: project\nexported_at: \"{}\"\noutcome: {}\nneeds_review: {}\nscope:\n  node_id: \"{}\"\nevidence_refs: []\n---\n\n## Result\n\n{}\n",
+        let header = markdown::frontmatter(&format!(
+            "schema: acf.run-report\nschema_version: 1\nsource_run_id: \"{id}\"\ncreated_at: {}\nupdated_at: {}\nsource_revision: {}\ntask_id: {}\ntitle: {}\nkind: run-report\nsummary: {}\nvisibility: project\nexported_at: \"{}\"\noutcome: {}\nneeds_review: {}\nscope:\n  node_id: \"{}\"\nevidence_refs: []",
             run["created_at"],
             run["updated_at"],
             run["revision"],
             run["task_id"],
-            json!(keywords),
+            markdown::scalar(keywords),
+            markdown::scalar(&excerpt),
             time(),
-            run["outcome"],
+            markdown::scalar(
+                run["outcome"]
+                    .as_str()
+                    .ok_or_else(|| err("database", "Invalid run outcome"))?
+            ),
             v["needs_review"],
             m.scope.node_id,
-            summary
-        );
+        ));
+        let note = format!("{header}\n## Result\n\n{summary}\n");
         self.p.publish("records", "runs", &name, &note)?;
         Ok(json!({"applied":true,"path":path,"source_run_id":id,"source_revision":run["revision"]}))
     }

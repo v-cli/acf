@@ -96,6 +96,19 @@ fn read_text(file: impl Read) -> Result<String> {
     String::from_utf8(bytes).map_err(|_| err("source_unavailable", "Source must be UTF-8"))
 }
 
+pub const DEFAULT_SOURCES: [&str; 3] = ["README.md", "docs/", ".docs/"];
+
+pub fn directory_grant(path: &str) -> bool {
+    matches!(path, "docs/" | ".docs/")
+}
+
+pub fn is_granted(grants: &[Grant], path: &str) -> bool {
+    validate_path(path).is_ok()
+        && grants
+            .iter()
+            .any(|g| g.path == path || (directory_grant(&g.path) && path.starts_with(&g.path)))
+}
+
 pub fn validate_path(p: &str) -> Result<()> {
     if p == crate::routes::PATH {
         return Ok(());
@@ -126,9 +139,10 @@ pub fn validate_path(p: &str) -> Result<()> {
                 | "yml"
         )
     );
-    let hidden_ok = parts.first() == Some(&".acf")
-        && matches!(parts.get(1), Some(&"policy" | &"knowledge"))
-        && ext == Some("md");
+    let hidden_ok = p.starts_with(".docs/")
+        || (parts.first() == Some(&".acf")
+            && matches!(parts.get(1), Some(&"policy" | &"knowledge"))
+            && ext == Some("md"));
     if !(ok_ext || p == "go.mod")
         || p.len() > 512
         || p.contains(['\\', ':'])
@@ -156,8 +170,12 @@ pub fn grants(sources: &[String], rules: &[String]) -> Result<Vec<Grant>> {
         .map(|s| (s, false))
         .chain(rules.iter().map(|s| (s, true)))
     {
-        validate_path(s)?;
-        m.insert(s.clone(), required);
+        if !required && directory_grant(s) {
+            m.insert(s.clone(), false);
+        } else {
+            validate_path(s)?;
+            m.insert(s.clone(), required);
+        }
     }
     if m.len() > 32 {
         return Err(err("invalid_input", "Maximum 32 granted sources"));

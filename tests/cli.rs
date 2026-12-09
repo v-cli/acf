@@ -83,6 +83,182 @@ fn human_help_is_not_an_argument_error() {
 }
 
 #[test]
+fn quick_init_help_preview_and_defaults() {
+    let s = Sandbox::new();
+    let help = s.call(&["init"], 0);
+    let help = help["init_help"].as_str().unwrap();
+    let human_help = s.command_at(&s.project).arg("init").output().unwrap();
+    assert!(human_help.status.success());
+    assert_eq!(
+        String::from_utf8(human_help.stdout).unwrap().trim_end(),
+        help.trim_end()
+    );
+    for hint in [
+        "acf init --yes",
+        "acf init --preview",
+        "README.md",
+        "docs/",
+        ".docs/",
+        "acf node attach",
+    ] {
+        assert!(help.contains(hint));
+    }
+    let caps = s.call(&["capabilities"], 0);
+    assert!(
+        caps["previewApply"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "init")
+    );
+    let preview = s.call(&["init", "--preview"], 0);
+    assert_eq!(preview["applied"], false);
+    assert!(!s.project.join(".acf").exists());
+    assert!(!s.dir.path().join("data").exists());
+    let token = preview["preview_token"].as_str().unwrap();
+    assert_eq!(
+        s.call(&["init", "--apply", token], 2)["code"],
+        "invalid_arguments"
+    );
+    let applied = s.call(&["init", "--apply", token, "--yes"], 0);
+    assert_eq!(applied["applied"], true);
+    assert_eq!(applied["mount"]["grants"], preview["details"]["grants"]);
+    assert_eq!(
+        applied["mount"]["grants"],
+        serde_json::json!([
+            {"path": ".docs/", "required": false},
+            {"path": "README.md", "required": false},
+            {"path": "docs/", "required": false}
+        ])
+    );
+    assert!(
+        applied["next_steps"]["add_grant_example"]
+            .as_str()
+            .unwrap()
+            .contains("node attach")
+    );
+    assert!(s.project.join(".acf/node.toml").exists());
+    for path in ["README.md", "docs", ".docs", "AGENTS.md"] {
+        assert!(!s.project.join(path).exists());
+    }
+    assert_eq!(s.call(&["status"], 0)["mount"], applied["mount"]);
+    assert_eq!(s.call(&["init", "--yes"], 3)["code"], "mount_conflict");
+    assert_eq!(s.call(&["status"], 0)["mount"], applied["mount"]);
+
+    s.file("extra.md", "new source");
+    let attach = s.apply(&[
+        "node",
+        "attach",
+        "--source",
+        "README.md",
+        "--source",
+        "docs/",
+        "--source",
+        ".docs/",
+        "--source",
+        "extra.md",
+    ]);
+    assert_eq!(attach["mount"]["grants"].as_array().unwrap().len(), 4);
+}
+
+#[test]
+fn quick_init_directory_grants_are_bounded_and_revocable() {
+    let s = Sandbox::new();
+    for dir in ["docs", ".docs/nested", "docs-other", "docs/.hidden"] {
+        fs::create_dir_all(s.project.join(dir)).unwrap();
+    }
+    for path in [
+        "docs/guide.md",
+        ".docs/nested/guide.md",
+        "docs/secret.md",
+        "docs-other/guide.md",
+        "docs/.hidden/guide.md",
+        "docs/private.bin",
+    ] {
+        s.file(path, "directory sample body");
+    }
+    s.file("README.md", "project overview");
+    s.call(&["init", "--yes"], 0);
+    let context = |path, code| {
+        s.call(
+            &["context", "build", "--goal", "guide", "--path", path],
+            code,
+        )
+    };
+    let baseline = s.call(&["context", "build", "--goal", "guide"], 0);
+    assert!(!baseline.to_string().contains("directory sample body"));
+    for path in ["docs/guide.md", ".docs/nested/guide.md"] {
+        assert!(
+            context(path, 0)
+                .to_string()
+                .contains("directory sample body")
+        );
+    }
+    for path in [
+        "docs/",
+        "docs-other/guide.md",
+        "docs/../README.md",
+        "docs/secret.md",
+        "docs/.hidden/guide.md",
+        "docs/private.bin",
+    ] {
+        assert_eq!(context(path, 4)["code"], "not_granted");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::os::unix::fs::symlink(s.project.join("docs-other"), s.project.join("docs/linked"))
+            .unwrap();
+        let linked = context("docs/linked/guide.md", 0);
+        assert_eq!(linked["unavailable"][0], "docs/linked/guide.md");
+        assert!(!linked.to_string().contains("directory sample body"));
+    }
+    let task = s.call(
+        &[
+            "task",
+            "checkpoint",
+            "--goal",
+            "guide",
+            "--source",
+            ".docs/nested/guide.md",
+            "--yes",
+        ],
+        0,
+    );
+    let id = task["task_id"].as_str().unwrap();
+    assert_eq!(
+        s.call(&["task", "resume", id], 0)["source_review"][0]["state"],
+        "current"
+    );
+    s.apply(&["node", "attach", "--source", "README.md"]);
+    assert_eq!(context(".docs/nested/guide.md", 4)["code"], "not_granted");
+    assert_eq!(s.call(&["task", "resume", id], 0)["state"], "restricted");
+}
+
+#[test]
+fn quick_init_respects_existing_declarations_and_stale_previews() {
+    let s = Sandbox::new();
+    let preview = s.call(&["init", "--preview"], 0);
+    let node = s.apply(&["node", "init"]);
+    let token = preview["preview_token"].as_str().unwrap();
+    assert_eq!(
+        s.call(&["init", "--apply", token, "--yes"], 3)["code"],
+        "stale_preview"
+    );
+    assert_eq!(s.call(&["status"], 0)["mount"], Value::Null);
+    assert_eq!(s.call(&["init", "--yes"], 0)["node"], node["node"]);
+
+    let other = Sandbox::new();
+    fs::create_dir(other.project.join(".acf")).unwrap();
+    other.file(".acf/node.toml", "unknown = true\n");
+    assert_eq!(other.call(&["init", "--yes"], 3)["code"], "node_conflict");
+    assert_eq!(
+        fs::read_to_string(other.project.join(".acf/node.toml")).unwrap(),
+        "unknown = true\n"
+    );
+    assert!(!other.dir.path().join("data").exists());
+}
+
+#[test]
 fn document_names_use_the_shared_format_without_writing() {
     let s = Sandbox::new();
     for dir in ["docs", ".docs"] {
@@ -93,6 +269,26 @@ fn document_names_use_the_shared_format_without_writing() {
     assert!(caps["commands"].as_array().unwrap().iter().any(|cmd| {
         cmd["name"] == "doc name" && cmd["readOnly"] == true && cmd["writeScope"] == "none"
     }));
+    let doc = s.call(
+        &[
+            "doc",
+            "name",
+            "--keywords",
+            "NameRules",
+            "--title",
+            "命名: \"规范\"",
+            "--summary",
+            "重点：日期\n与冲突检查",
+            "--created-date",
+            "20261114",
+        ],
+        0,
+    );
+    assert_eq!(doc["filename"], "79738885-NameRules-20261114.md");
+    assert_eq!(
+        doc["frontmatter"],
+        "---\ntitle: \"命名: \\\"规范\\\"\"\nkind: document\nsummary: \"重点：日期 与冲突检查\"\ncreated_at: \"2026-11-14\"\n---\n"
+    );
     let name = |date, collision| {
         let mut args = vec![
             "doc",
@@ -179,6 +375,11 @@ fn instructions_preview_scope_and_lifecycle() {
     s.call(&["instructions", "install", "--apply", token, "--yes"], 0);
     let block = fs::read_to_string(&path).unwrap();
     assert!(block.is_ascii());
+    assert!(
+        block
+            .starts_with("---\ntitle: \"ACF project instructions\"\nkind: instructions\nsummary: ")
+    );
+    assert!(block.contains("\n---\n<!-- acf:instructions v5 created -->\n"));
     assert_eq!(preview["details"]["after"], block);
     for rule in [
         "### New Markdown filenames",
@@ -191,11 +392,12 @@ fn instructions_preview_scope_and_lifecycle() {
         "--collision-key",
         "Do not overwrite",
         "Keep existing filenames",
+        "data.frontmatter",
     ] {
         assert!(block.contains(rule), "missing naming rule: {rule}");
     }
     assert_eq!(status()["policy"], "read-only");
-    assert_eq!(status()["block_version"], "v3");
+    assert_eq!(status()["block_version"], "v5");
     let skill = s.call(&["resource", "skill"], 0);
     let skill = skill["content"].as_str().unwrap();
     assert!(skill.contains("`docs/` or `.docs/`"));
@@ -287,9 +489,31 @@ fn instruction_switches_preview_when_redirected_and_apply_with_yes() {
 
 #[test]
 fn legacy_instructions_can_be_removed_or_upgraded_without_changing_scope() {
-    for (version, legacy) in [
-        ("v1", include_str!("fixtures/instructions-v1-private.md")),
-        ("v2", include_str!("fixtures/instructions-v2-private.md")),
+    let v4 = format!(
+        "<!-- acf:instructions v4 created private -->\n{}<!-- /acf:instructions -->\n",
+        include_str!("../crates/acf-runtime/src/instructions-v3.md")
+            .replace("\r\n", "\n")
+            .replace("{{scope}}", "Save substantive progress as private checkpoints and deduplicated private candidates. Shared notes require separate authorization.")
+    );
+    let v3 = format!(
+        "<!-- acf:instructions v3 created read-only b46456ffc720184a3db7ae7597d8f8b8980c75a002051a25276377f5f6e41b21 -->\n{}<!-- /acf:instructions -->\n",
+        include_str!("../crates/acf-runtime/src/instructions-v3.md")
+            .replace("\r\n", "\n")
+            .replace("{{scope}}", "Do not persist checkpoints, private memory or shared notes without separate authorization.")
+    );
+    for (version, policy, legacy) in [
+        (
+            "v1",
+            "private",
+            include_str!("fixtures/instructions-v1-private.md"),
+        ),
+        (
+            "v2",
+            "private",
+            include_str!("fixtures/instructions-v2-private.md"),
+        ),
+        ("v3", "read-only", v3.as_str()),
+        ("v4", "private", v4.as_str()),
     ] {
         let s = Sandbox::new();
         let legacy = legacy.replace("\r\n", "\n");
@@ -306,12 +530,12 @@ fn legacy_instructions_can_be_removed_or_upgraded_without_changing_scope() {
         s.file("AGENTS.md", &original);
         let preview = s.call(&["on"], 0);
         assert_eq!(preview["details"]["change"], "edit");
-        assert_eq!(preview["details"]["policy"], "private");
+        assert_eq!(preview["details"]["policy"], policy);
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
         let token = preview["preview_token"].as_str().unwrap();
         s.call(&["on", "--apply", token, "--yes"], 0);
-        assert_eq!(status()["block_version"], "v3");
-        assert_eq!(status()["policy"], "private");
+        assert_eq!(status()["block_version"], "v5");
+        assert_eq!(status()["policy"], policy);
         let upgraded = fs::read_to_string(&path).unwrap();
         assert!(upgraded.contains("### New Markdown filenames"));
         assert!(upgraded.ends_with(user_rules));
@@ -357,6 +581,22 @@ fn instructions_preserve_existing_bytes_and_new_user_content() {
 }
 
 #[test]
+fn removal_does_not_delete_edited_frontmatter() {
+    let s = Sandbox::new();
+    s.call(&["on", "--yes"], 0);
+    let path = s.project.join("AGENTS.md");
+    let text = fs::read_to_string(&path).unwrap();
+    let text = text.replace("ACF project instructions", "Team instructions");
+    s.file("AGENTS.md", &text);
+    assert_eq!(s.call(&["on", "--yes"], 0)["change"], "unchanged");
+    assert_eq!(s.apply(&["off"])["change"], "edit");
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        text.split_once("<!-- acf:").unwrap().0
+    );
+}
+
+#[test]
 fn instructions_refuse_stale_or_unowned_edits() {
     let s = Sandbox::new();
     s.file("AGENTS.md", "outside the block");
@@ -379,7 +619,7 @@ fn instructions_refuse_stale_or_unowned_edits() {
     let modified = managed.replace("Plans, passing tests", "My plans, passing tests");
     s.file("AGENTS.md", &modified);
     let status = s.call(&["instructions", "status"], 0);
-    assert_eq!(status["state"], "modified");
+    assert_eq!(status["state"], "customized");
     assert!(
         status["review"]["current"]
             .as_str()
@@ -387,8 +627,20 @@ fn instructions_refuse_stale_or_unowned_edits() {
             .contains("My plans")
     );
     assert!(!status["review"].to_string().contains("outside the block"));
+    assert_eq!(s.call(&["on", "--yes"], 0)["change"], "unchanged");
+    assert_eq!(
+        s.call(&["off", "--yes"], 3)["code"],
+        "instructions_conflict"
+    );
+    assert_eq!(
+        s.call(&["on", "--policy", "shared", "--yes"], 3)["code"],
+        "instructions_conflict"
+    );
+    assert_eq!(
+        fs::read_to_string(s.project.join("AGENTS.md")).unwrap(),
+        modified
+    );
     for drift in [
-        modified,
         managed.replace("<!-- /acf:instructions -->", ""),
         managed.repeat(2),
     ] {
@@ -611,8 +863,14 @@ fn contextual_checkpoint_across_processes() {
     ];
     let report = s.apply(&export);
     let exported = fs::read_to_string(s.project.join(report["path"].as_str().unwrap())).unwrap();
-    assert!(exported.contains("source_revision: 1"));
-    assert!(exported.contains("Approved summary only"));
+    let (header, body) = exported
+        .strip_prefix("---\n")
+        .unwrap()
+        .split_once("\n---\n")
+        .unwrap();
+    assert!(header.contains("source_revision: 1"));
+    assert!(header.contains("kind: run-report\nsummary: \"Approved summary only\""));
+    assert!(body.contains("Approved summary only"));
     assert!(!exported.contains("checked colour"));
     let second = s.apply(&export);
     assert_ne!(report["path"], second["path"]);
@@ -766,6 +1024,8 @@ fn private_state_is_mount_local_and_shared_markdown_is_portable() {
         "--body",
         "Team uses UTC.",
     ];
+    let preview = s.call(&share, 0);
+    assert_eq!(preview["details"]["summary"], "Team uses UTC.");
     let doc = s.apply(&share);
     let path = doc["path"].as_str().unwrap();
     let name = Path::new(path).file_stem().unwrap().to_str().unwrap();
@@ -776,8 +1036,14 @@ fn private_state_is_mount_local_and_shared_markdown_is_portable() {
         99999999
     );
     let team = fs::read_to_string(s.project.join(path)).unwrap();
-    assert!(team.contains("status: candidate"));
-    assert!(team.contains("Team uses UTC."));
+    let (header, body) = team
+        .strip_prefix("---\n")
+        .unwrap()
+        .split_once("\n---\n")
+        .unwrap();
+    assert!(header.contains("status: candidate"));
+    assert!(header.contains("summary: \"Team uses UTC.\""));
+    assert!(body.contains("Team uses UTC."));
     assert!(!team.contains("private text"));
     let clone = s.dir.path().join("clone");
     fs::create_dir_all(clone.join(".acf")).unwrap();

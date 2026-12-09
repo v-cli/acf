@@ -152,10 +152,28 @@ When done, remove the two environment overrides (`Remove-Item Env:ACF_DATA_HOME,
 
 ## Use ACF on a project
 
-Run from the project root, or pass `--project /path/to/project`. ACF does not silently select a parent project. To keep a declaration in version control, preview `acf node init`, then repeat it with `--apply <token> --yes` to create `.acf/node.toml`. Next, use `node attach` **without** `--external` to grant access to specific files. An existing, unrecognized `.acf/` is never taken over.
+Run from the project root, or pass `--project /path/to/project`. ACF does not silently select a parent project.
 
-- **Select sources:** `--source` makes a file eligible for retrieval. `--rule` makes it mandatory: ACF reports an error if it cannot read the rule or fit it in the budget. Reattaching replaces the whole grant list. The budget is measured in UTF-8 bytes, not model tokens.
-- **Route by task:** An optional `.acf/routes.toml` can match goal text to sources. For example, a release task can require `docs/release.md`. Both the routing file and its target need explicit grants; a rule cannot grant itself access. For goals in other languages, define project-specific triggers or select a granted file with `context build --path`.
+```sh
+acf init                   # show setup help; no writes
+acf init --preview --json  # inspect the proposed declaration and grants
+acf init --yes             # create .acf/node.toml and register a local mount
+# To apply only a reviewed preview: acf init --apply <token> --yes
+acf status --json          # review the current grants
+```
+
+`acf init` grants read access to `README.md`, `docs/`, and `.docs/`, even if they do not exist yet. It does not create those paths, scan the directories, or install `AGENTS.md`. Select a specific file in a granted directory with `acf context build --goal "Review the project docs" --path docs/overview.md`. Directory grants cover eligible text files (including subdirectories) on demand; hidden subpaths, credential paths, and links remain excluded. `index` tracks only individually granted files.
+
+To add a grant, keep the grants you still need, including existing `--rule` entries. For example, on a freshly initialized project with `Cargo.toml`:
+
+```sh
+acf node attach --source README.md --source docs/ --source .docs/ --source Cargo.toml --json
+```
+
+Review the replacement list, then repeat the command with `--apply <token> --yes`. For a custom initial grant list, use `acf node init` and `acf node attach` separately; both require reviewed tokens to write. `acf init` never replaces an existing mount or takes over an unrecognized `.acf/`.
+
+- **Select sources:** `--source` makes a file eligible for retrieval. `--rule` makes an individual file mandatory: ACF reports an error if it cannot read the rule or fit it in the budget. Reattaching replaces the whole grant list. The budget is measured in UTF-8 bytes, not model tokens.
+- **Route by task:** An optional `.acf/routes.toml` can match goal text to sources. For example, a release task can require `docs/release.md`. The routing file needs its own grant and each target must already be covered by a file or directory grant; a route cannot grant itself access. For goals in other languages, define project-specific triggers or select a granted file with `context build --path`.
 - **Resume work:** `task resume <id>` checks the checkpoint's sources against the current files. To replace a checkpoint, supply `--task <id> --expected <revision>` and the full state you want to retain. A stale revision is rejected rather than overwriting another session's progress.
 - **Remember or share:** `memory add` saves a private candidate. `memory verify-quote` can check whether a fact's body occurs verbatim in a granted file; it does not verify an interpretation. `memory share-new` creates a separate project Markdown note after review. `run export` shares an approved summary of a run, not its private action text or evidence paths.
 - **Detach:** Preview `node detach`, then apply it to disable the mount. Detaching does not delete project documents or local records.
@@ -188,16 +206,17 @@ If the file changes after the preview, ACF will not silently overwrite it. The l
 
 By default a new install authorizes **no persistence**. Choose a standing instruction explicitly with `acf on --policy private` (checkpoints and private candidates) or `--policy shared` (also reviewed, evidence-backed project candidate notes). Use the same `--policy` when applying a token. Repeat installation without a policy to retain the current choice; pass `--policy read-only` to withdraw standing write authorization. These are agent instructions, not access controls. Project approvals, explicit user restrictions and runtime checks still apply. Detailed procedures are bundled in `acf resource skill --json`.
 
-ACF creates `AGENTS.md` if absent, or uses the existing case spelling (for example `agents.md`; not all hosts recognize it). Ambiguous filenames are rejected. It inserts a versioned block before the body, after any UTF-8 BOM and YAML front matter, without reformatting other bytes. Removal deletes a file only when marked as created by ACF and containing nothing but the intact block. Pre-existing empty files and subsequent user content are retained. Repeating either operation is harmless. Status reports `absent`, `installed` or `modified`; an edited or malformed block is not silently replaced. Inspect it manually before retrying. Only bounded (128 KiB), single-link regular UTF-8 text files are supported. Edits to existing files are in place, not crash-atomic; Linux locks are advisory. Avoid simultaneous edits during apply.
+ACF creates `AGENTS.md` if absent, or uses the existing case spelling (for example `agents.md`; not all hosts recognize it). Ambiguous filenames are rejected. It inserts a versioned block before the body, after any UTF-8 BOM and YAML front matter, without reformatting other bytes. You can edit the text between the markers directly. Status reports a valid edited v4 or v5 block as `customized`, and running `acf on` again preserves your edits. To change the policy or remove a customized block, edit the file directly; ACF will not overwrite or delete your text. Malformed markers and edited legacy blocks require manual review (`modified`). Removal of an intact block deletes a file only when ACF created it and the file contains nothing else. Only bounded (128 KiB), single-link regular UTF-8 text files are supported. Edits to existing files are in place, not crash-atomic; Linux locks are advisory. Avoid simultaneous edits during apply.
 
-Installing the binary alone does not change a project's naming behavior. `acf on` writes the full naming rule below into `AGENTS.md` under **New Markdown filenames**; the host must load the file for the agent to see it. If the project already has an intact v1 or v2 block, preview and apply `acf on` again to upgrade it to v3 without changing the current policy. `acf instructions status --json` reports the installed `block_version`.
+Installing the binary alone does not change a project's naming behavior. `acf on` writes the full naming rule below into `AGENTS.md` under **New Markdown filenames**; the host must load the file for the agent to see it. Preview and apply `acf on` again to upgrade an intact v1–v4 block to v5 while retaining its persistence policy. New `AGENTS.md` files start with YAML front matter; existing front matter is preserved. The v5 marker omits the digest and the default `read-only` label; approval for persisting records is separate from editing the file. `acf instructions status --json` reports `block_version`.
 
 ### Name new project documents
 
 For a new Markdown document under `docs/` or `.docs/` (including subdirectories), use the same filename convention as `.acf/knowledge/`:
 
 ```sh
-acf doc name --keywords ReleaseChecklist --json
+acf doc name --keywords ReleaseChecklist --title 'Release checklist' \
+  --summary 'What to verify before publishing a release.' --json
 # With a known UTC creation date:
 acf doc name --keywords NameRules --created-date 20261114 --json
 # data.filename: 79738885-NameRules-20261114.md
@@ -205,11 +224,15 @@ acf doc name --keywords NameRules --created-date 20261114 --json
 
 Use `data.filename` in the intended directory. The format is `<reverse-date>-<PascalCaseKeywords>[-<collision-key>]-<YYYYMMDD>.md`, where the reverse date is `99999999 - YYYYMMDD`, padded to eight digits. It defaults to today's UTC date, so sorting by filename puts newer creation dates first. Titles and content do not have to be in English.
 
-The command needs no mount and only returns a filename; it does not check for collisions, create directories or write files. Check the destination for case-insensitive collisions before creating a file. If it is the same document, update it in place; for a distinct one, refine the keywords or supply `--collision-key <short-lowercase-alphanumeric-key>`. Do not overwrite on collision. Existing files and required stable names such as `README.md` and `overview.md` stay unchanged.
+Copy `data.frontmatter` to the very first line of the new file, before its Markdown heading. It includes `title`, `kind`, `summary`, and the same UTC creation date used in the filename. Supply `--title` and `--summary` for a meaningful preview; without them the title defaults to the keywords and the summary is `null`. The command needs no mount and does not check for collisions, create directories or write files. Check the destination for case-insensitive collisions before creating a file. If it is the same document, update it in place; for a distinct one, refine the keywords or supply `--collision-key <short-lowercase-alphanumeric-key>`. Do not overwrite on collision. Existing files and required stable names such as `README.md` and `overview.md` stay unchanged.
+
+### Front matter in ACF-generated Markdown
+
+New shared notes, exported run reports, and new `AGENTS.md` files start with YAML front matter containing `title`, `kind`, and `summary`. Notes and reports keep their existing type-specific metadata, such as revision, visibility, and outcome. The summary is a short excerpt of the reviewed note body or public run summary and is visible in the write preview. No private task context is added. Existing files are not bulk migrated.
 
 ### Update a shared note (Windows only)
 
-Use `memory share-update` to replace the **entire body** of an existing shared candidate. The project needs an active, non-external mount. Use the project-relative long path under `.acf/knowledge/{facts,decisions,experiences,procedures}/` and the note's current `revision`. Only the front matter format emitted by `memory share-new` is supported (LF or CRLF); unfamiliar fields, verified notes, and notes from another node are rejected. The update preserves the title, ID, creation time, node, and candidate status. It does not modify private memory.
+Use `memory share-update` to replace the **entire body** of an existing shared candidate. The project needs an active, non-external mount. Use the project-relative long path under `.acf/knowledge/{facts,decisions,experiences,procedures}/` and the note's current `revision`. Only the front matter format emitted by `memory share-new` is supported (LF or CRLF); unfamiliar fields, verified notes, and notes from another node are rejected. The update preserves the title, ID, creation time, node, and candidate status. It refreshes the front-matter summary from the new body, adding one to legacy notes that do not have it. It does not modify private memory.
 
 ```powershell
 $note = '.acf/knowledge/facts/<existing-file>.md'

@@ -16,7 +16,7 @@ Finish the authorized deliverable, not just the plan. Make and verify low-risk, 
 ## Name new project documents
 
 - For a new Markdown document anywhere under the project's `docs/` or `.docs/`, run `acf doc name --keywords <PascalCase> --json` and use `data.filename` in the chosen directory. This uses the shared-knowledge format `<reverse-date>-<Keywords>[-<collision-key>]-<created-date>.md` and today's UTC date. Use meaningful ASCII keywords; the heading and body can use the project language.
-- The command only returns a name. Check the destination for existing names, including case-only matches. Update an existing document if it is the same work. For a distinct document, refine the keywords or retry with `--collision-key <short-lowercase-alphanumeric-key>`; never overwrite a collision. Keep existing filenames on edits and preserve required stable names such as `README.md` and `overview.md`. Naming does not grant permission to write or publish.
+- Pass `--title "<title>" --summary "<purpose and key findings>"` and copy `data.frontmatter` to the very start of the new document, before its heading. Keep it concise and exclude secrets or unapproved information. Preserve existing front matter when editing. The command does not write files. Check the destination for existing names, including case-only matches. Update an existing document if it is the same work. For a distinct document, refine the keywords or retry with `--collision-key <short-lowercase-alphanumeric-key>`; never overwrite a collision. Keep existing filenames on edits and preserve required stable names such as `README.md` and `overview.md`. Naming does not grant permission to write or publish.
 
 ## Finish substantive work
 

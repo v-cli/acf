@@ -1,7 +1,7 @@
 //! Body-only updates for the shared candidate format emitted by share-new.
-use crate::text;
 #[cfg(windows)]
 use crate::{App, project, time};
+use crate::{markdown, text};
 use acf_core::{Result, err};
 use chrono::DateTime;
 #[cfg(windows)]
@@ -39,9 +39,16 @@ impl<'a> Candidate<'a> {
 
         // Deliberately accept only the emitted front matter, not arbitrary YAML.
         // Preserve the original header lines so no supported metadata is lost.
-        let fields: Vec<_> = header.split(eol).collect();
+        let mut fields: Vec<_> = header.split(eol).collect();
         if fields.iter().any(|line| line.contains(['\r', '\n'])) {
             return Err(unsupported());
+        }
+        // Older notes did not carry a summary. Both shapes are supported.
+        if let Some(line) = fields.get(8).filter(|line| line.starts_with("summary: ")) {
+            quoted(line, "summary: ")
+                .filter(|s| !s.contains(['\r', '\n']) && text(s, 804).is_ok())
+                .ok_or_else(unsupported)?;
+            fields.remove(8);
         }
         let [
             "schema: acf.memory",
@@ -122,6 +129,9 @@ impl<'a> Candidate<'a> {
         let rev = format!("revision: {revision}");
         let mut note = format!("---{eol}");
         for line in self.header.split(eol) {
+            if line.starts_with("summary: ") {
+                continue;
+            }
             note.push_str(if line.starts_with("updated_at: ") {
                 &updated
             } else if line.starts_with("revision: ") {
@@ -130,6 +140,12 @@ impl<'a> Candidate<'a> {
                 line
             });
             note.push_str(eol);
+            if line.starts_with("title: ") {
+                note.push_str(&format!(
+                    "summary: {}{eol}",
+                    markdown::scalar(&markdown::summary(body))
+                ));
+            }
         }
         note.push_str(&format!("---{eol}{eol}{body}{eol}"));
         note
@@ -189,7 +205,7 @@ impl App {
             ));
         }
         let details = json!({"mount":m.scope,"update":path,"expected":expected,"revision":revision,
-            "id":note.id,"sha256":evidence.sha256,"before":note.body,"after":body});
+            "id":note.id,"sha256":evidence.sha256,"before":note.body,"after":body,"summary":markdown::summary(body)});
         if let Some(preview) = self.guard("memory.share-update", &details, apply)? {
             return Ok(preview);
         }
@@ -230,9 +246,16 @@ mod tests {
                         &format!("updated_at: \"{AT}\"")
                     )
                     .replace("Old body", body)
+                    .replace(
+                        &format!("{eol}status:"),
+                        &format!("{eol}summary: \"Replacement --- Full text\"{eol}status:")
+                    )
             );
             let reparsed = Candidate::parse(&updated, "facts", NODE).unwrap();
             assert_eq!(reparsed.body, body);
+            let refreshed = reparsed.render(3, AT, "New focus");
+            assert_eq!(refreshed.matches("summary: ").count(), 1);
+            assert!(refreshed.contains("summary: \"New focus\""));
             assert_eq!(
                 reparsed.next_revision(1).unwrap_err().code,
                 "revision_conflict"

@@ -25,14 +25,16 @@ jq -e '.ok == false and .error.code == "invalid_arguments"' "$scratch/refused" >
 for name in skill fact decision experience procedure task run report; do acf resource "$name" | jq -e '.data.content | length > 0' >/dev/null; done
 acf doc name --keywords NameRules --created-date 20261114 | jq -e '.data.filename == "79738885-NameRules-20261114.md"' >/dev/null
 apply on
-acf instructions status | jq -e '.data.block_version == "v3"' >/dev/null
+acf instructions status | jq -e '.data.block_version == "v5"' >/dev/null
+tr -d '\r' < AGENTS.md | grep -Fx '<!-- acf:instructions v5 existing -->' >/dev/null
 grep -Fq '### New Markdown filenames' AGENTS.md
 grep -Fq '99999999 - YYYYMMDD' AGENTS.md
 grep -Fq 'acf doc name --keywords' AGENTS.md
 apply off
 acf inspect | jq -e '.data.source_candidates | length >= 2' >/dev/null
-apply node init
-apply node attach --source Cargo.toml --source README.md --rule AGENTS.md
+acf init | jq -e '.data.init_help | contains("acf init --yes")' >/dev/null
+acf init --yes | jq -e '.data.applied and ([.data.mount.grants[].path] == [".docs/","README.md","docs/"])' >/dev/null
+apply node attach --source Cargo.toml --source README.md --source docs/ --source .docs/ --rule AGENTS.md
 acf context build --goal build | jq -e '.data.bundle.fragments | any(.source.path == "Cargo.toml")' >/dev/null
 id=$(acf task checkpoint --yes --goal 'check manifest' --source Cargo.toml --next 'review installed artifact' | jq -er '.data.task_id')
 acf index refresh --yes >/dev/null

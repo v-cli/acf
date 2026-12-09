@@ -1,4 +1,5 @@
 //! Project-provided routing is data, never an authority to open more files.
+use crate::project;
 use acf_core::{Grant, Result, err};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -38,7 +39,7 @@ pub fn select(raw: &str, goal: &str, grants: &[Grant]) -> Result<BTreeMap<String
         if !goal.contains(&r.goal_contains.to_lowercase()) {
             continue;
         }
-        if !grants.iter().any(|g| g.path == r.source) {
+        if !project::is_granted(grants, &r.source) {
             if r.required {
                 return Err(err("not_granted", "A required route has no source grant"));
             }

@@ -1,4 +1,4 @@
-use crate::{App, storage, text, time};
+use crate::{App, project, storage, text, time};
 use acf_core::{Result, err};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -24,7 +24,7 @@ impl App {
                 "Only fact quotations support literal verification",
             ));
         }
-        if !m.grants.iter().any(|g| g.path == path) {
+        if !project::is_granted(&m.grants, path) {
             return Err(err("not_granted", "Verification source is not granted"));
         }
         let (source, evidence) = self.p.source(path)?;
