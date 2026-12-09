@@ -1234,6 +1234,7 @@ fn windows_shared_update_requires_exact_preview_and_revision() {
     assert_eq!(details["revision"], 2);
     assert_eq!(details["before"], original_body);
     assert_eq!(details["after"], body);
+    assert_eq!(details["summary"], "New body. Full replacement.");
     assert_eq!(fs::read_to_string(&file).unwrap(), original);
     let mut apply = args.to_vec();
     apply.extend([
@@ -1244,7 +1245,11 @@ fn windows_shared_update_requires_exact_preview_and_revision() {
     let mut altered = apply.clone();
     altered[7] = "Unreviewed replacement";
     assert_eq!(s.call(&altered, 3)["code"], "stale_preview");
-    let edited = original.replace(original_body, "Manual change with the same revision.");
+    let body_at = original.rfind(original_body).unwrap();
+    let edited = format!(
+        "{}Manual change with the same revision.\n",
+        &original[..body_at]
+    );
     s.file(path, &edited);
     assert_eq!(s.call(&apply, 3)["code"], "stale_preview");
     assert_eq!(fs::read_to_string(&file).unwrap(), edited);
@@ -1256,10 +1261,19 @@ fn windows_shared_update_requires_exact_preview_and_revision() {
     let written = fs::read_to_string(&file).unwrap();
     let (header, written_body) = written.split_once("\n---\n\n").unwrap();
     assert_eq!(written_body, format!("{body}\n"));
+    assert!(
+        header
+            .lines()
+            .any(|line| line == "summary: \"New body. Full replacement.\"")
+    );
     let fixed_fields = |header: &str| {
         header
             .lines()
-            .filter(|line| !line.starts_with("updated_at: ") && !line.starts_with("revision: "))
+            .filter(|line| {
+                !["updated_at: ", "revision: ", "summary: "]
+                    .iter()
+                    .any(|key| line.starts_with(key))
+            })
             .collect::<Vec<_>>()
             .join("\n")
     };
