@@ -69,7 +69,7 @@ fn human_help_is_not_an_argument_error() {
     for (args, heading) in [
         (&[][..], "\nACF ("),
         (&["-h"][..], "\nACF ("),
-        (&["node"][..], "Create a project declaration"),
+        (&["node"][..], "Create or recover a project declaration"),
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_acf"))
             .args(args)
@@ -80,6 +80,921 @@ fn human_help_is_not_an_argument_error() {
         assert!(out.stdout.starts_with(heading.as_bytes()));
     }
     assert_eq!(Sandbox::new().call(&[], 2)["code"], "invalid_arguments");
+}
+
+#[test]
+fn status_explain_is_read_only_and_preserves_legacy_status() {
+    let s = Sandbox::new();
+    let explain = || s.call(&["status", "--explain"], 0);
+    let report = explain();
+    assert_eq!(report["declaration"]["state"], "absent");
+    assert_eq!(report["mount"], serde_json::json!({"state":"absent"}));
+    assert_eq!(report["instructions"]["state"], "absent");
+    assert!(!s.dir.path().join("data").exists());
+    assert!(!s.dir.path().join("cache").exists());
+    assert_eq!(fs::read_dir(&s.project).unwrap().count(), 0);
+    assert_eq!(s.call(&["status"], 0).as_object().unwrap().len(), 3);
+    let caps = s.call(&["capabilities"], 0);
+    assert!(caps["commands"].as_array().unwrap().iter().any(|c| c == &serde_json::json!({"name":"status --explain","writeScope":"none","readOnly":true,"requiresNetwork":false})));
+
+    s.apply(&["on"]);
+    let report = explain();
+    assert_eq!(report["mount"]["state"], "absent");
+    assert_eq!(report["instructions"]["state"], "installed");
+    assert_eq!(report["instructions"]["host_load"], "unknown");
+    assert!(!s.project.join(".acf").exists());
+    assert!(!s.dir.path().join("data").exists());
+
+    s.apply(&["node", "init"]);
+    assert_eq!(explain()["declaration"]["state"], "declared");
+    s.file("rules.md", "Rule content never belongs in status");
+    s.apply(&["node", "attach", "--rule", "rules.md", "--source", "docs/"]);
+    let legacy = s.call(&["status"], 0);
+    assert!(
+        legacy["mount"]["grants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["path"] == "rules.md" && g["required"] == true)
+    );
+    let data = s.dir.path().join("data");
+    let registry = fs::read(data.join("registry.sqlite")).unwrap();
+    let path = s.project.join("AGENTS.md");
+    let updated = fs::read_to_string(&path)
+        .unwrap()
+        .replace("Plans, passing tests", "UNEXPORTED_INSTRUCTIONS");
+    fs::write(&path, &updated).unwrap();
+    let report = explain();
+    assert_eq!(
+        report["mount"],
+        serde_json::json!({"state":"active","mode":"declared","grants":{"total":2,"required":1}})
+    );
+    assert_eq!(report["instructions"]["state"], "customized");
+    assert_eq!(report["instructions"]["host_load"], "unknown");
+    assert!(report["instructions"].get("review").is_none());
+    assert!(!report.to_string().contains("UNEXPORTED_INSTRUCTIONS"));
+    assert!(!report.to_string().contains("rules.md"));
+    assert_eq!(s.call(&["status"], 0), legacy);
+    assert_eq!(fs::read(data.join("registry.sqlite")).unwrap(), registry);
+    assert_eq!(fs::read_dir(data).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(s.project.join(".acf")).unwrap().count(), 1);
+    assert!(!s.dir.path().join("cache").exists());
+    assert_eq!(fs::read_to_string(path).unwrap(), updated);
+
+    s.apply(&["node", "detach"]);
+    assert_eq!(
+        explain()["mount"],
+        serde_json::json!({"state":"detached","mode":"declared"})
+    );
+}
+
+#[test]
+fn status_explain_reports_conflicts_without_grants_or_private_state() {
+    let s = Sandbox::new();
+    let explain = || s.call(&["status", "--explain"], 0);
+    s.call(&["init", "--yes"], 0);
+    let legacy = || s.call(&["status"], 3);
+    let acf = s.project.join(".acf");
+    let original = fs::read_to_string(acf.join("node.toml")).unwrap();
+    let checkpoint = s.call(
+        &["task", "checkpoint", "--goal", "PRIVATE_TASK", "--yes"],
+        0,
+    );
+    let task_id = checkpoint["task_id"].as_str().unwrap();
+    fs::remove_dir_all(&acf).unwrap();
+    let report = explain();
+    assert_eq!(legacy()["code"], "mount_conflict");
+    assert_eq!(report["declaration"]["state"], "absent");
+    assert_eq!(
+        report["mount"],
+        serde_json::json!({"state":"conflict","reason":"declaration_missing"})
+    );
+    assert_eq!(report["instructions"]["state"], "installed");
+    assert!(
+        report["next_steps"].as_array().unwrap()[0]
+            .as_str()
+            .unwrap()
+            .contains("do not initialize")
+    );
+    assert!(!acf.exists());
+    assert!(!report.to_string().contains(task_id));
+    assert!(!report.to_string().contains("PRIVATE_TASK"));
+    assert_eq!(
+        s.call(&["task", "resume", task_id], 3)["code"],
+        "mount_conflict"
+    );
+
+    fs::create_dir(&acf).unwrap();
+    s.file(".acf/node.toml", "invalid declaration");
+    let report = explain();
+    assert_eq!(legacy()["code"], "node_conflict");
+    assert_eq!(report["declaration"]["state"], "unavailable");
+    assert_eq!(report["mount"]["reason"], "declaration_unavailable");
+    let wrong_id = original.replace(
+        original.split('"').nth(1).unwrap(),
+        "00000000-0000-0000-0000-000000000000",
+    );
+    s.file(".acf/node.toml", &wrong_id);
+    assert_eq!(explain()["mount"]["reason"], "node_id_changed");
+
+    fs::rename(&s.project, s.dir.path().join("old-project")).unwrap();
+    fs::create_dir(&s.project).unwrap();
+    fs::create_dir(&acf).unwrap();
+    s.file(".acf/node.toml", &original);
+    let report = explain();
+    assert_eq!(legacy()["code"], "mount_conflict");
+    assert_eq!(
+        report["mount"],
+        serde_json::json!({"state":"conflict","reason":"directory_identity_changed"})
+    );
+}
+
+#[test]
+fn status_explain_supports_external_mounts_and_partial_diagnostics() {
+    let s = Sandbox::new();
+    s.apply(&["node", "attach", "--external"]);
+    let explain = || s.call(&["status", "--explain"], 0);
+    let report = explain();
+    assert_eq!(report["mount"]["mode"], "external");
+    assert_eq!(report["mount"]["state"], "active");
+    assert_eq!(report["declaration"]["state"], "absent");
+    assert!(!s.project.join(".acf").exists());
+    s.file("AGENTS.md", &"x".repeat(128 * 1024 + 1));
+    let report = explain();
+    assert_eq!(report["mount"]["state"], "active");
+    assert_eq!(report["instructions"]["state"], "unavailable");
+
+    let registry = s.dir.path().join("data/registry.sqlite");
+    fs::write(&registry, b"not sqlite").unwrap();
+    let report = explain();
+    assert_eq!(
+        report["mount"],
+        serde_json::json!({"state":"unavailable","code":"incompatible"})
+    );
+    assert_eq!(report["instructions"]["state"], "unavailable");
+    assert_eq!(fs::read(registry).unwrap(), b"not sqlite");
+}
+
+#[test]
+fn status_summary_requires_exact_approval_and_defaults_to_counts() {
+    let s = Sandbox::new();
+    s.call(&["init", "--yes"], 0);
+    let legacy = s.call(&["status"], 0);
+    let registry_path = s.dir.path().join("data/registry.sqlite");
+    let registry = fs::read(&registry_path).unwrap();
+    let summary = s.project.join(".acf/status.local.md");
+    s.call(&["status", "--explain"], 0);
+    assert!(!summary.exists());
+    let args = ["status", "--write-summary"];
+    let preview = s.call(&args, 0);
+    let details = &preview["details"];
+    let after = details["after"].as_str().unwrap();
+    assert_eq!(preview["applied"], false);
+    assert_eq!(details["path"], ".acf/status.local.md");
+    assert_eq!(details["change"], "create");
+    assert!(after.contains("Active source grants: 3 (0 required)"));
+    assert!(after.contains("Instruction block version:"));
+    assert!(after.contains("Snapshot time (UTC):"));
+    assert!(after.contains("Not a source of authorization or recovery"));
+    for omitted in ["README.md", "docs/", s.project.to_str().unwrap()] {
+        assert!(!after.contains(omitted));
+    }
+    let token = preview["preview_token"].as_str().unwrap();
+    for flags in [vec!["--yes"], vec!["--apply", token], vec!["--explain"]] {
+        let mut argv = args.to_vec();
+        argv.extend(flags);
+        assert_eq!(s.call(&argv, 2)["code"], "invalid_arguments");
+        assert!(!summary.exists());
+    }
+    assert_eq!(
+        s.call(&["status", "--include-grant-paths"], 2)["code"],
+        "invalid_arguments"
+    );
+    let out = s.command_at(&s.project).args(args).output().unwrap();
+    assert!(out.status.success());
+    assert!(out.stderr.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["applied"],
+        false
+    );
+    assert!(!summary.exists());
+    assert_eq!(
+        s.call(
+            &[
+                "status",
+                "--write-summary",
+                "--include-grant-paths",
+                "--apply",
+                token,
+                "--yes"
+            ],
+            3
+        )["code"],
+        "stale_preview"
+    );
+    let applied = s.call(&["status", "--write-summary", "--apply", token, "--yes"], 0);
+    assert_eq!(applied["applied"], true);
+    assert_eq!(applied["change"], "create");
+    assert_eq!(fs::read_to_string(&summary).unwrap(), after);
+    assert_eq!(applied["sha256"], acf_core::hash(after.as_bytes()));
+    let changed = s.apply(&["status", "--write-summary", "--include-grant-paths"]);
+    assert_eq!(changed["change"], "edit");
+    assert!(
+        fs::read_to_string(summary)
+            .unwrap()
+            .contains("source: \"README.md\"")
+    );
+    assert_eq!(s.call(&["status"], 0), legacy);
+    assert_eq!(fs::read(registry_path).unwrap(), registry);
+    assert_eq!(fs::read_dir(s.dir.path().join("data")).unwrap().count(), 1);
+    assert!(!s.dir.path().join("cache").exists());
+    assert_eq!(
+        s.call(&["node", "attach", "--source", ".acf/status.local.md"], 2)["code"],
+        "invalid_path"
+    );
+    let caps = s.call(&["capabilities"], 0);
+    assert!(
+        caps["previewApply"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c == "status --write-summary")
+    );
+    assert!(caps["commands"].as_array().unwrap().iter().any(|c| c == &serde_json::json!({"name":"status --write-summary","writeScope":"project","readOnly":false,"requiresNetwork":false})));
+}
+
+#[test]
+fn status_summary_rechecks_scope_and_preserves_other_files() {
+    let s = Sandbox::new();
+    let summary = s.project.join(".acf/status.local.md");
+    let args = ["status", "--write-summary"];
+    s.apply(&["on"]);
+    assert_eq!(s.call(&args, 1)["code"], "invalid_target");
+    assert!(!s.project.join(".acf").exists());
+    s.apply(&["node", "init"]);
+    let unmounted = s.apply(&args);
+    assert_eq!(unmounted["change"], "create");
+    assert!(
+        fs::read_to_string(&summary)
+            .unwrap()
+            .contains("Local mount: absent")
+    );
+    assert!(!s.dir.path().join("data").exists());
+    s.file("old.md", "old contents");
+    s.file("new.md", "new contents");
+    s.apply(&["node", "attach", "--source", "old.md"]);
+    s.apply(&["status", "--write-summary", "--include-grant-paths"]);
+    assert!(fs::read_to_string(&summary).unwrap().contains("old.md"));
+    let preview = s.call(&args, 0);
+    let token = preview["preview_token"].as_str().unwrap();
+    let apply = ["status", "--write-summary", "--apply", token, "--yes"];
+    s.apply(&["node", "attach", "--source", "new.md"]);
+    assert_eq!(s.call(&apply, 3)["code"], "stale_preview");
+    assert!(fs::read_to_string(&summary).unwrap().contains("old.md"));
+    assert!(!s.call(&args, 0).to_string().contains("old.md"));
+    s.apply(&["node", "detach"]);
+    s.apply(&["status", "--write-summary", "--include-grant-paths"]);
+    let detached = fs::read_to_string(&summary).unwrap();
+    assert!(detached.contains("Local mount: detached"));
+    assert!(!detached.contains("old.md") && !detached.contains("new.md"));
+
+    let preview = s.call(&args, 0);
+    let token = preview["preview_token"].as_str().unwrap();
+    let apply = ["status", "--write-summary", "--apply", token, "--yes"];
+    fs::remove_file(&summary).unwrap();
+    assert_eq!(s.call(&apply, 3)["code"], "stale_preview");
+    assert!(!summary.exists());
+    fs::write(&summary, detached + "\nHandwritten content.\n").unwrap();
+    let edited = fs::read(&summary).unwrap();
+    for argv in [&args[..], &apply[..]] {
+        assert_eq!(s.call(argv, 3)["code"], "summary_conflict");
+        assert_eq!(fs::read(&summary).unwrap(), edited);
+    }
+}
+
+#[test]
+fn status_summary_refuses_external_and_conflicting_projects() {
+    let s = Sandbox::new();
+    let args = ["status", "--write-summary"];
+    s.apply(&["node", "attach", "--external"]);
+    assert_eq!(s.call(&args, 1)["code"], "invalid_target");
+    assert!(!s.project.join(".acf").exists());
+    let s = Sandbox::new();
+    s.call(&["init", "--yes"], 0);
+    let preview = s.call(&args, 0);
+    let token = preview["preview_token"].as_str().unwrap();
+    let node_path = s.project.join(".acf/node.toml");
+    let original = fs::read_to_string(&node_path).unwrap();
+    let changed = original.replace(
+        original.split('"').nth(1).unwrap(),
+        "00000000-0000-0000-0000-000000000000",
+    );
+    fs::write(node_path, changed).unwrap();
+    assert_eq!(
+        s.call(&["status", "--write-summary", "--apply", token, "--yes"], 3)["code"],
+        "mount_conflict"
+    );
+    assert!(!s.project.join(".acf/status.local.md").exists());
+}
+
+#[test]
+fn status_summary_refuses_unsafe_targets() {
+    let s = Sandbox::new();
+    s.call(&["init", "--yes"], 0);
+    let args = ["status", "--write-summary"];
+    let summary = s.project.join(".acf/status.local.md");
+    let external = s.dir.path().join("other.md");
+    fs::write(&external, "do not replace").unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        std::os::unix::fs::symlink(&external, &summary).unwrap();
+        assert_eq!(s.call(&args, 1)["code"], "filesystem");
+        fs::remove_file(&summary).unwrap();
+    }
+    fs::hard_link(&external, &summary).unwrap();
+    assert_eq!(s.call(&args, 1)["code"], "source_unavailable");
+    fs::remove_file(&summary).unwrap();
+    s.file(".acf/STATUS.LOCAL.MD", "case variant");
+    assert_eq!(s.call(&args, 3)["code"], "summary_conflict");
+    assert_eq!(fs::read_to_string(external).unwrap(), "do not replace");
+    assert_eq!(
+        fs::read_to_string(s.project.join(".acf/STATUS.LOCAL.MD")).unwrap(),
+        "case variant"
+    );
+}
+
+#[test]
+fn restore_declaration_recovers_only_the_missing_node_for_the_same_mount() {
+    let s = Sandbox::new();
+    s.call(&["init", "--yes"], 0);
+    s.file("README.md", "original evidence");
+    let checkpoint = s.call(
+        &[
+            "task",
+            "checkpoint",
+            "--goal",
+            "PRIVATE_TASK",
+            "--source",
+            "README.md",
+            "--yes",
+        ],
+        0,
+    );
+    let id = checkpoint["task_id"].as_str().unwrap();
+    let original = s.call(&["status"], 0);
+    let scope = &original["mount"]["scope"];
+    let registry_path = s.dir.path().join("data/registry.sqlite");
+    let state_path = s
+        .dir
+        .path()
+        .join("data/nodes")
+        .join(scope["node_id"].as_str().unwrap())
+        .join("mounts")
+        .join(scope["mount_id"].as_str().unwrap())
+        .join("state.sqlite");
+    let registry = fs::read(&registry_path).unwrap();
+    let state = fs::read(&state_path).unwrap();
+    let acf = s.project.join(".acf");
+    let node = fs::read_to_string(acf.join("node.toml")).unwrap();
+    fs::create_dir(acf.join("knowledge")).unwrap();
+    s.file(".acf/knowledge/example.md", "not in the registry");
+    fs::remove_dir_all(&acf).unwrap();
+    s.file("README.md", "evidence changed since checkpoint");
+    assert_eq!(s.call(&["task", "resume", id], 3)["code"], "mount_conflict");
+    let report = s.call(&["status", "--explain"], 0);
+    assert!(
+        report["next_steps"]
+            .to_string()
+            .contains("node restore-declaration")
+    );
+
+    let args = ["node", "restore-declaration"];
+    let preview = s.call(&args, 0);
+    assert_eq!(preview["applied"], false);
+    assert_eq!(preview["details"]["path"], ".acf/node.toml");
+    assert_eq!(preview["details"]["create_directory"], true);
+    assert_eq!(preview["details"]["mount_state"], "active");
+    assert_eq!(preview["details"]["after"], node);
+    assert!(!preview.to_string().contains("PRIVATE_TASK"));
+    assert!(!preview.to_string().contains("README.md"));
+    let token = preview["preview_token"].as_str().unwrap();
+    assert_eq!(
+        s.call(&["node", "restore-declaration", "--yes"], 2)["code"],
+        "invalid_arguments"
+    );
+    assert_eq!(
+        s.call(&["node", "restore-declaration", "--apply", token], 2)["code"],
+        "invalid_arguments"
+    );
+    let out = s.command_at(&s.project).args(args).output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["applied"],
+        false
+    );
+    assert!(!acf.exists());
+    let applied = s.call(
+        &["node", "restore-declaration", "--apply", token, "--yes"],
+        0,
+    );
+    assert_eq!(applied["path"], ".acf/node.toml");
+    assert_eq!(applied["node_id"], scope["node_id"]);
+    assert_eq!(applied["mount_state"], "active");
+    assert_eq!(fs::read_to_string(acf.join("node.toml")).unwrap(), node);
+    assert_eq!(fs::read_dir(&acf).unwrap().count(), 1);
+    assert_eq!(fs::read(registry_path).unwrap(), registry);
+    assert_eq!(fs::read(state_path).unwrap(), state);
+    assert_eq!(s.call(&["status"], 0), original);
+    let resumed = s.call(&["task", "resume", id], 0);
+    assert_eq!(resumed["record"]["task_id"], id);
+    assert_eq!(resumed["needs_review"], true);
+    assert_eq!(resumed["source_review"][0]["state"], "changed");
+    assert_eq!(s.call(&args, 3)["code"], "node_conflict");
+    assert!(!s.dir.path().join("cache").exists());
+    let caps = s.call(&["capabilities"], 0);
+    assert!(
+        caps["previewApply"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c == "node restore-declaration")
+    );
+    assert!(caps["commands"].as_array().unwrap().iter().any(|c| c == &serde_json::json!({"name":"node restore-declaration","writeScope":"project","readOnly":false,"requiresNetwork":false})));
+}
+
+#[test]
+fn restore_declaration_preserves_siblings_and_never_reactivates_a_detached_mount() {
+    let s = Sandbox::new();
+    s.call(&["init", "--yes"], 0);
+    let original = s.call(&["status"], 0);
+    s.file(".acf/keep.md", "existing project content");
+    fs::remove_file(s.project.join(".acf/node.toml")).unwrap();
+    let args = ["node", "restore-declaration"];
+    let report = s.call(&["status", "--explain"], 0);
+    assert_eq!(report["declaration"]["state"], "absent");
+    assert_eq!(report["mount"]["reason"], "declaration_missing");
+    let preview = s.call(&args, 0);
+    assert_eq!(preview["details"]["create_directory"], false);
+    let token = preview["preview_token"].as_str().unwrap();
+    s.apply(&["node", "detach"]);
+    assert_eq!(
+        s.call(
+            &["node", "restore-declaration", "--apply", token, "--yes"],
+            3
+        )["code"],
+        "stale_preview"
+    );
+    assert!(!s.project.join(".acf/node.toml").exists());
+    let detached = s.apply(&args);
+    assert_eq!(detached["mount_state"], "detached");
+    let mut expected = original;
+    expected["mount"]["active"] = false.into();
+    assert_eq!(s.call(&["status"], 0), expected);
+    assert_eq!(s.call(&["task", "list"], 1)["code"], "not_attached");
+    assert_eq!(
+        fs::read_to_string(s.project.join(".acf/keep.md")).unwrap(),
+        "existing project content"
+    );
+}
+
+#[test]
+fn restore_declaration_does_not_reinstate_revoked_grants() {
+    let s = Sandbox::new();
+    s.call(&["init", "--yes"], 0);
+    s.file("README.md", "source for private record");
+    let checkpoint = s.call(
+        &[
+            "task",
+            "checkpoint",
+            "--goal",
+            "test",
+            "--source",
+            "README.md",
+            "--yes",
+        ],
+        0,
+    );
+    let id = checkpoint["task_id"].as_str().unwrap();
+    let node_path = s.project.join(".acf/node.toml");
+    let original = fs::read(&node_path).unwrap();
+    fs::remove_file(&node_path).unwrap();
+    let args = ["node", "restore-declaration"];
+    let old_preview = s.call(&args, 0);
+    fs::write(&node_path, original).unwrap();
+    s.apply(&["node", "attach", "--source", "docs/", "--source", ".docs/"]);
+    let restricted_mount = s.call(&["status"], 0)["mount"].clone();
+    fs::remove_file(&node_path).unwrap();
+    let token = old_preview["preview_token"].as_str().unwrap();
+    assert_eq!(
+        s.call(
+            &["node", "restore-declaration", "--apply", token, "--yes"],
+            3
+        )["code"],
+        "stale_preview"
+    );
+    assert!(!node_path.exists());
+    s.apply(&args);
+    assert_eq!(s.call(&["status"], 0)["mount"], restricted_mount);
+    assert_eq!(s.call(&["task", "resume", id], 0)["state"], "restricted");
+}
+
+#[test]
+fn restore_declaration_refuses_wrong_working_copies_and_external_mounts() {
+    let s = Sandbox::new();
+    let args = ["node", "restore-declaration"];
+    assert_eq!(s.call(&args, 1)["code"], "not_attached");
+    assert!(!s.dir.path().join("data").exists());
+    s.apply(&["node", "attach", "--external"]);
+    assert_eq!(s.call(&args, 1)["code"], "invalid_target");
+    assert!(!s.project.join(".acf").exists());
+
+    let s = Sandbox::new();
+    s.call(&["init", "--yes"], 0);
+    fs::remove_dir_all(s.project.join(".acf")).unwrap();
+    let preview = s.call(&args, 0);
+    let token = preview["preview_token"].as_str().unwrap();
+    let moved = s.dir.path().join("moved");
+    fs::rename(&s.project, &moved).unwrap();
+    fs::create_dir(&s.project).unwrap();
+    let apply = ["node", "restore-declaration", "--apply", token, "--yes"];
+    assert_eq!(s.at(&moved, &apply, 1)["code"], "not_attached");
+    assert_eq!(s.call(&apply, 3)["code"], "mount_conflict");
+    assert!(!s.project.join(".acf").exists());
+    assert!(!moved.join(".acf").exists());
+}
+
+#[test]
+fn restore_declaration_refuses_changed_or_occupied_targets() {
+    let s = Sandbox::new();
+    let args = ["node", "restore-declaration"];
+    s.call(&["init", "--yes"], 0);
+    let acf = s.project.join(".acf");
+    let node = acf.join("node.toml");
+    fs::remove_file(&node).unwrap();
+    let preview = s.call(&args, 0);
+    let token = preview["preview_token"].as_str().unwrap();
+    let apply = ["node", "restore-declaration", "--apply", token, "--yes"];
+    fs::rename(&acf, s.dir.path().join("old-acf")).unwrap();
+    fs::create_dir(&acf).unwrap();
+    assert_eq!(s.call(&apply, 3)["code"], "stale_preview");
+    assert!(!node.exists());
+    let preview = s.call(&args, 0);
+    let token = preview["preview_token"].as_str().unwrap();
+    let apply = ["node", "restore-declaration", "--apply", token, "--yes"];
+    s.file(".acf/node.toml", "foreign or unreadable format");
+    assert_eq!(s.call(&apply, 3)["code"], "node_conflict");
+    assert_eq!(
+        fs::read_to_string(&node).unwrap(),
+        "foreign or unreadable format"
+    );
+    fs::remove_file(&node).unwrap();
+    s.file(".acf/NODE.TOML", "case variant");
+    assert_eq!(s.call(&args, 3)["code"], "node_conflict");
+    assert_eq!(
+        fs::read_to_string(acf.join("NODE.TOML")).unwrap(),
+        "case variant"
+    );
+    fs::remove_dir_all(&acf).unwrap();
+    s.file(".acf", "not a directory");
+    assert_eq!(s.call(&args, 3)["code"], "node_conflict");
+    assert_eq!(fs::read_to_string(&acf).unwrap(), "not a directory");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn restore_declaration_never_follows_links() {
+    let s = Sandbox::new();
+    let args = ["node", "restore-declaration"];
+    s.call(&["init", "--yes"], 0);
+    let acf = s.project.join(".acf");
+    let node = acf.join("node.toml");
+    fs::remove_file(&node).unwrap();
+    let outside = s.dir.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(outside.join("does-not-exist"), &node).unwrap();
+    assert_eq!(s.call(&args, 3)["code"], "node_conflict");
+    assert!(fs::symlink_metadata(&node).unwrap().is_symlink());
+    fs::remove_dir_all(&acf).unwrap();
+    std::os::unix::fs::symlink(&outside, &acf).unwrap();
+    assert_eq!(s.call(&args, 3)["code"], "node_conflict");
+    assert!(fs::symlink_metadata(&acf).unwrap().is_symlink());
+    assert_eq!(fs::read_dir(outside).unwrap().count(), 0);
+}
+
+#[test]
+fn private_backup_round_trip_preserves_history_without_restoring_registry() {
+    let s = Sandbox::new();
+    s.call(&["init", "--yes"], 0);
+    s.file("README.md", "snapshot test evidence");
+    let checkpoint = s.call(
+        &[
+            "task",
+            "checkpoint",
+            "--goal",
+            "PRIVATE_BACKUP_TASK",
+            "--source",
+            "README.md",
+            "--yes",
+        ],
+        0,
+    );
+    let task = checkpoint["task_id"].as_str().unwrap();
+    let run = s.call(
+        &[
+            "run",
+            "record",
+            "--task",
+            task,
+            "--action",
+            "private backup run",
+            "--outcome",
+            "succeeded",
+            "--source",
+            "README.md",
+            "--yes",
+        ],
+        0,
+    );
+    let saved = s.call(&["status"], 0);
+    let scope = &saved["mount"]["scope"];
+    let data = s.dir.path().join("data");
+    let registry = fs::read(data.join("registry.sqlite")).unwrap();
+    let path = data
+        .join("nodes")
+        .join(scope["node_id"].as_str().unwrap())
+        .join("mounts")
+        .join(scope["mount_id"].as_str().unwrap())
+        .join("state.sqlite");
+    let state = fs::read(&path).unwrap();
+    let preview = s.call(&["backup", "create"], 0);
+    let id = preview["details"]["snapshot"]["backup_id"]
+        .as_str()
+        .unwrap();
+    let args = [
+        "backup",
+        "create",
+        "--apply",
+        preview["preview_token"].as_str().unwrap(),
+        "--yes",
+    ];
+    assert_eq!(preview["applied"], false);
+    assert_eq!(
+        preview["details"]["snapshot"]["records"],
+        serde_json::json!({"tasks":1,"runs":1,"memories":0})
+    );
+    assert_eq!(preview["details"]["encrypted"], false);
+    assert!(!preview.to_string().contains("PRIVATE_BACKUP_TASK"));
+    assert!(!data.join("backups").exists());
+    assert_eq!(
+        s.call(&["backup", "create", "--yes"], 2)["code"],
+        "invalid_arguments"
+    );
+    assert_eq!(s.call(&["backup", "inspect", id], 1)["code"], "not_found");
+    let applied = s.call(&args, 0);
+    let backup = data.join("backups").join(format!("{id}.json"));
+    assert_eq!(applied["backup_id"], id);
+    assert_eq!(
+        fs::canonicalize(applied["path"].as_str().unwrap()).unwrap(),
+        fs::canonicalize(&backup).unwrap()
+    );
+    assert_eq!(acf_core::hash(&fs::read(&backup).unwrap()), id);
+    assert_eq!(s.call(&args, 3)["code"], "name_conflict");
+    assert_eq!(fs::read(&path).unwrap(), state);
+    assert_eq!(
+        s.call(&["backup", "restore", id], 3)["code"],
+        "backup_conflict"
+    );
+    fs::remove_file(&path).unwrap();
+    s.file("README.md", "new evidence after database loss");
+    assert_eq!(s.call(&["backup", "inspect", id], 0)["records"]["runs"], 1);
+    let restore = ["backup", "restore", id];
+    assert_eq!(s.call(&restore, 0)["details"]["create_state"], true);
+    assert!(!path.exists());
+    let restored = s.apply(&restore);
+    assert_eq!(restored["remapped_mount"], false);
+    assert_eq!(s.call(&["status"], 0), saved);
+    assert_eq!(fs::read(data.join("registry.sqlite")).unwrap(), registry);
+    let resumed = s.call(&["task", "resume", task], 0);
+    assert_eq!(resumed["record"], checkpoint);
+    assert_eq!(resumed["needs_review"], true);
+    assert_eq!(
+        s.call(&["run", "show", run["run_id"].as_str().unwrap()], 0)["record"],
+        run
+    );
+    assert_eq!(s.call(&restore, 3)["code"], "backup_conflict");
+    assert_eq!(fs::read_dir(s.project.join(".acf")).unwrap().count(), 1);
+    assert!(!s.dir.path().join("cache").exists());
+}
+
+#[test]
+fn private_backup_migration_requires_target_grants_and_rechecks_verification() {
+    let s = Sandbox::new();
+    s.call(&["init", "--yes"], 0);
+    s.file("README.md", "migrate this verified quote");
+    let memory = s.call(
+        &[
+            "memory",
+            "add",
+            "--kind",
+            "fact",
+            "--title",
+            "sample",
+            "--body",
+            "migrate this verified quote",
+            "--source",
+            "README.md",
+            "--yes",
+        ],
+        0,
+    );
+    let memory_id = memory["id"].as_str().unwrap();
+    s.call(
+        &[
+            "memory",
+            "verify-quote",
+            memory_id,
+            "--expected",
+            "1",
+            "--source",
+            "README.md",
+            "--yes",
+        ],
+        0,
+    );
+    let applied = s.apply(&["backup", "create"]);
+    let id = applied["backup_id"].as_str().unwrap();
+    let dest = s.dir.path().join("same-node");
+    fs::create_dir_all(dest.join(".acf")).unwrap();
+    fs::copy(
+        s.project.join(".acf/node.toml"),
+        dest.join(".acf/node.toml"),
+    )
+    .unwrap();
+    fs::copy(s.project.join("README.md"), dest.join("README.md")).unwrap();
+    s.apply_at(&dest, &["node", "attach"]);
+    let restore = ["backup", "restore", id];
+    assert_eq!(s.at(&dest, &restore, 4)["code"], "not_granted");
+    assert!(
+        s.at(&dest, &["memory", "list"], 0)["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    s.apply_at(&dest, &["node", "attach", "--source", "README.md"]);
+    let mount = s.at(&dest, &["status"], 0)["mount"].clone();
+    let pending = s.at(&dest, &restore, 0);
+    assert_eq!(pending["details"]["memories_to_reverify"], 1);
+    assert_eq!(pending["details"]["remap_mount"], true);
+    let token = pending["preview_token"].as_str().unwrap();
+    fs::write(dest.join("extra.md"), "additional target grant").unwrap();
+    s.apply_at(
+        &dest,
+        &[
+            "node",
+            "attach",
+            "--source",
+            "README.md",
+            "--source",
+            "extra.md",
+        ],
+    );
+    assert_eq!(
+        s.at(
+            &dest,
+            &["backup", "restore", id, "--apply", token, "--yes"],
+            3
+        )["code"],
+        "stale_preview"
+    );
+    s.apply_at(&dest, &["node", "attach", "--source", "README.md"]);
+    assert_eq!(s.apply_at(&dest, &restore)["remapped_mount"], true);
+    let restored = s.at(&dest, &["memory", "show", memory_id], 0);
+    assert_eq!(restored["record"]["scope"], mount["scope"]);
+    assert_eq!(restored["record"]["revision"], 2);
+    assert_eq!(restored["record"]["status"], "candidate");
+    assert!(restored["record"].get("verification").is_none());
+    assert_eq!(s.at(&dest, &["status"], 0)["mount"], mount);
+    assert_eq!(
+        s.call(&["memory", "show", memory_id], 0)["record"]["status"],
+        "verified"
+    );
+
+    let unrelated = s.dir.path().join("another-node");
+    fs::create_dir(&unrelated).unwrap();
+    s.at(&unrelated, &["init", "--yes"], 0);
+    assert_eq!(s.at(&unrelated, &restore, 3)["code"], "mount_conflict");
+    s.apply(&["node", "attach", "--source", ".docs/"]);
+    assert_eq!(s.call(&["backup", "create"], 4)["code"], "not_granted");
+}
+
+#[test]
+fn private_backup_can_move_to_an_independent_data_root_without_a_registry_copy() {
+    let source = Sandbox::new();
+    source.call(&["init", "--yes"], 0);
+    let checkpoint = source.call(&["task", "checkpoint", "--goal", "portable", "--yes"], 0);
+    let backup = source.apply(&["backup", "create"]);
+    let id = backup["backup_id"].as_str().unwrap();
+
+    let target = Sandbox::new();
+    fs::create_dir(target.project.join(".acf")).unwrap();
+    fs::copy(
+        source.project.join(".acf/node.toml"),
+        target.project.join(".acf/node.toml"),
+    )
+    .unwrap();
+    target.apply(&["node", "attach"]);
+    let target_mount = target.call(&["status"], 0)["mount"].clone();
+    assert_eq!(
+        target.call(&["backup", "inspect", id], 1)["code"],
+        "not_found"
+    );
+    let vault = target.dir.path().join("data/backups");
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(false).create(&vault).unwrap();
+    fs::copy(
+        backup["path"].as_str().unwrap(),
+        vault.join(format!("{id}.json")),
+    )
+    .unwrap();
+    assert_eq!(
+        target.call(&["backup", "inspect", id], 0)["records"]["tasks"],
+        1
+    );
+    assert_eq!(
+        target.apply(&["backup", "restore", id])["remapped_mount"],
+        true
+    );
+    let resumed = target.call(
+        &["task", "resume", checkpoint["task_id"].as_str().unwrap()],
+        0,
+    );
+    assert_eq!(resumed["record"]["scope"], target_mount["scope"]);
+    assert_eq!(resumed["record"]["goal"], "portable");
+    assert_eq!(target.call(&["status"], 0)["mount"], target_mount);
+}
+
+#[test]
+fn private_backup_apply_rejects_stale_and_corrupt_payloads() {
+    let s = Sandbox::new();
+    s.call(&["init", "--yes"], 0);
+    assert_eq!(s.call(&["backup", "create"], 1)["code"], "not_found");
+    let t = s.call(&["task", "checkpoint", "--goal", "one", "--yes"], 0);
+    let first = s.call(&["backup", "create"], 0);
+    let token = first["preview_token"].as_str().unwrap();
+    s.call(
+        &[
+            "task",
+            "checkpoint",
+            "--task",
+            t["task_id"].as_str().unwrap(),
+            "--expected",
+            "1",
+            "--goal",
+            "two",
+            "--yes",
+        ],
+        0,
+    );
+    assert_eq!(
+        s.call(&["backup", "create", "--apply", token, "--yes"], 3)["code"],
+        "stale_preview"
+    );
+    assert!(!s.dir.path().join("data/backups").exists());
+    let backup = s.apply(&["backup", "create"]);
+    let id = backup["backup_id"].as_str().unwrap();
+    let path = s.dir.path().join("data/backups").join(format!("{id}.json"));
+    let original = fs::read(&path).unwrap();
+    assert_eq!(
+        s.call(&["backup", "inspect", "../registry.sqlite"], 2)["code"],
+        "invalid_input"
+    );
+    fs::write(&path, b"changed").unwrap();
+    assert_eq!(
+        s.call(&["backup", "inspect", id], 1)["code"],
+        "invalid_backup"
+    );
+    assert_eq!(
+        s.call(&["backup", "restore", id], 1)["code"],
+        "invalid_backup"
+    );
+    fs::write(&path, original).unwrap();
+    assert_eq!(s.call(&["backup", "inspect", id], 0)["records"]["tasks"], 1);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let m = fs::metadata(&path).unwrap();
+        assert_eq!(m.permissions().mode() & 0o777, 0o600);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            s.call(&["backup", "inspect", id], 1)["code"],
+            "unsafe_storage"
+        );
+    }
 }
 
 #[test]
@@ -156,8 +1071,15 @@ fn quick_init_help_preview_and_defaults() {
             .as_str()
             .unwrap()
     );
+    assert!(
+        preview["details"]["instructions"]["after"]
+            .as_str()
+            .unwrap()
+            .contains("### ACF change endnotes")
+    );
     let instructions = s.call(&["instructions", "status"], 0);
     assert_eq!(instructions["state"], "installed");
+    assert_eq!(instructions["block_version"], "v7");
     assert_eq!(instructions["policy"], "read-only");
     assert_eq!(s.call(&["status"], 0)["mount"], applied["mount"]);
     assert_eq!(s.call(&["init", "--yes"], 3)["code"], "mount_conflict");
@@ -454,7 +1376,7 @@ fn instructions_preview_scope_and_lifecycle() {
         block
             .starts_with("---\ntitle: \"ACF project instructions\"\nkind: instructions\nsummary: ")
     );
-    assert!(block.contains("\n---\n<!-- acf:instructions v5 created -->\n"));
+    assert!(block.contains("\n---\n<!-- acf:instructions v7 created -->\n"));
     assert_eq!(preview["details"]["after"], block);
     for rule in [
         "### New Markdown filenames",
@@ -471,12 +1393,45 @@ fn instructions_preview_scope_and_lifecycle() {
     ] {
         assert!(block.contains(rule), "missing naming rule: {rule}");
     }
+    let (_, naming) = block.split_once("### New Markdown filenames").unwrap();
+    let (naming, _) = naming.split_once("### ACF change endnotes").unwrap();
+    for rule in [
+        "as the baseline, not the complete metadata",
+        "Reuse the project's existing keys, value types, and status vocabulary",
+        "kind: development-plan",
+        "status: in-progress",
+        "in_progress:",
+        "next_priority:",
+        "replace `kind` rather than adding a duplicate key",
+        "preserve unrelated fields and `created_at`",
+        "not to ACF-managed knowledge or export schemas",
+    ] {
+        assert!(
+            naming.contains(rule),
+            "missing document metadata rule: {rule}"
+        );
+    }
+    for rule in [
+        "### ACF change endnotes",
+        "every task's final reply, including read-only tasks",
+        "horizontal rule (`---`",
+        "under `.acf/`",
+        "`data.mount.grants`",
+        "[docs/overview.md](docs/overview.md)",
+        "Do not count reads, previews or pre-existing changes",
+        "If there were no in-scope changes, say so explicitly",
+        "grant coverage could not be verified",
+    ] {
+        assert!(block.contains(rule), "missing endnote rule: {rule}");
+    }
     assert_eq!(status()["policy"], "read-only");
-    assert_eq!(status()["block_version"], "v5");
+    assert_eq!(status()["block_version"], "v7");
     let skill = s.call(&["resource", "skill"], 0);
     let skill = skill["content"].as_str().unwrap();
     assert!(skill.contains("`docs/` or `.docs/`"));
     assert!(skill.contains("acf doc name --keywords"));
+    assert!(skill.contains("`next_priority`"));
+    assert!(skill.contains("## ACF change endnotes"));
     for policy in ["private", "shared"] {
         s.apply(&["on", "--policy", policy]);
         assert_eq!(status()["policy"], policy);
@@ -576,6 +1531,23 @@ fn legacy_instructions_can_be_removed_or_upgraded_without_changing_scope() {
             .replace("\r\n", "\n")
             .replace("{{scope}}", "Do not persist checkpoints, private memory or shared notes without separate authorization.")
     );
+    let v5 = v4
+        .replacen("v4 created", "v5 created", 1)
+        .replace(
+            "<!-- /acf:instructions -->",
+            concat!(
+                "- Start each new document with YAML front matter. Pass `--title` and `--summary` to `acf doc name` and copy `data.frontmatter` to the very top, before the heading. Use a short summary of the purpose and key findings, without secrets or unapproved information. Preserve existing metadata on edits.\n",
+                "<!-- /acf:instructions -->",
+            ),
+        );
+    let v6 = v5.replacen("v5 created", "v6 created", 1).replace(
+        "<!-- /acf:instructions -->",
+        &format!(
+            "{}<!-- /acf:instructions -->",
+            include_str!("../crates/acf-runtime/src/instructions-endnotes.md")
+                .replace("\r\n", "\n")
+        ),
+    );
     for (version, policy, legacy) in [
         (
             "v1",
@@ -589,6 +1561,8 @@ fn legacy_instructions_can_be_removed_or_upgraded_without_changing_scope() {
         ),
         ("v3", "read-only", v3.as_str()),
         ("v4", "private", v4.as_str()),
+        ("v5", "private", v5.as_str()),
+        ("v6", "private", v6.as_str()),
     ] {
         let s = Sandbox::new();
         let legacy = legacy.replace("\r\n", "\n");
@@ -609,16 +1583,29 @@ fn legacy_instructions_can_be_removed_or_upgraded_without_changing_scope() {
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
         let token = preview["preview_token"].as_str().unwrap();
         s.call(&["on", "--apply", token, "--yes"], 0);
-        assert_eq!(status()["block_version"], "v5");
+        assert_eq!(status()["block_version"], "v7");
         assert_eq!(status()["policy"], policy);
         let upgraded = fs::read_to_string(&path).unwrap();
         assert!(upgraded.contains("### New Markdown filenames"));
+        assert!(upgraded.contains("### ACF change endnotes"));
         assert!(upgraded.ends_with(user_rules));
         assert!(!upgraded.replace("\r\n", "").contains('\n'));
         assert_eq!(s.apply(&["on"])["change"], "unchanged");
         assert_eq!(s.apply(&["off"])["change"], "edit");
         assert_eq!(fs::read_to_string(path).unwrap(), user_rules);
     }
+
+    let s = Sandbox::new();
+    let customized = v6.replace("Plans, passing tests", "Our plans, passing tests");
+    s.file("AGENTS.md", &customized);
+    let status = s.call(&["instructions", "status"], 0);
+    assert_eq!(status["block_version"], "v6");
+    assert_eq!(status["state"], "customized");
+    assert_eq!(s.apply(&["on"])["change"], "unchanged");
+    assert_eq!(
+        fs::read_to_string(s.project.join("AGENTS.md")).unwrap(),
+        customized
+    );
 }
 
 #[test]

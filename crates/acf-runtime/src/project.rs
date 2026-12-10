@@ -16,6 +16,16 @@ use std::{io::Read, path::Path};
 use uuid::Uuid;
 
 pub(crate) const LIMIT: usize = 128 * 1024;
+pub(crate) const STATUS_SUMMARY_NAME: &str = "status.local.md";
+pub(crate) const DECLARATION_NAME: &str = "node.toml";
+pub(crate) const DECLARATION_PATH: &str = ".acf/node.toml";
+const NODE_SCHEMA: u32 = 1;
+
+#[derive(PartialEq, Eq, Serialize)]
+pub(crate) enum RestoreTarget {
+    NewDirectory,
+    ExistingDirectory(String),
+}
 fn io(e: impl std::fmt::Display) -> acf_core::Error {
     err("filesystem", format!("Project I/O: {e}"))
 }
@@ -28,10 +38,24 @@ pub struct Node {
 }
 
 impl Node {
+    pub(crate) fn declaration(node_id: Uuid) -> Self {
+        Self {
+            schema_version: NODE_SCHEMA,
+            node_id,
+        }
+    }
+
+    pub(crate) fn render(&self) -> String {
+        format!(
+            "schema_version = {}\nnode_id = \"{}\"\n",
+            self.schema_version, self.node_id
+        )
+    }
+
     fn parse(text: &str) -> Result<Self> {
         let node: Self =
             toml::from_str(text).map_err(|_| err("node_conflict", "Unknown node format"))?;
-        if node.schema_version != 1 {
+        if node.schema_version != NODE_SCHEMA {
             return Err(err("incompatible", "Unsupported node schema"));
         }
         Ok(node)
@@ -43,7 +67,7 @@ impl Project {
         if !self.has_acf()? {
             return Ok(None);
         }
-        let text = self.read_raw(".acf/node.toml", false).map_err(|_| {
+        let text = self.read_raw(DECLARATION_PATH, false).map_err(|_| {
             err(
                 "node_conflict",
                 "Existing .acf is not a readable Rust node; refusing takeover",

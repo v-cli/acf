@@ -6,7 +6,7 @@ use acf_core::{Result, err};
 use std::{
     ffi::{OsStr, c_void},
     fs::File,
-    io::ErrorKind,
+    io::{ErrorKind, Write},
     mem::offset_of,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::{Path, PathBuf},
@@ -155,6 +155,39 @@ pub fn prepare(base: &Path, path: &Path, create: bool) -> Result<Option<Prepared
         }
     }
     Ok(Some(Prepared { file, _dirs: dirs }))
+}
+
+pub(super) fn read_backup(base: &Path, name: &str) -> Result<Option<File>> {
+    let path = base.join("backups").join(name);
+    Ok(prepare(base, &path, false)?.and_then(|p| p.file))
+}
+
+pub(super) fn write_backup(base: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    let path = base.join("backups").join(name);
+    let prepared = prepare(base, &path, true)?.expect("creation must return a directory");
+    let collision = || err("name_conflict", "Backup already exists");
+    if prepared.file.is_some() {
+        return Err(collision());
+    }
+    let parent = prepared._dirs.last().unwrap();
+    let tmp = format!(".acf-backup-{}", uuid::Uuid::new_v4());
+    let mut file = winfs::temp_file(parent, tmp.as_ref()).map_err(io)?;
+    let result = (|| {
+        check_file(&file, tmp.as_ref(), &UserSid::get()?)?;
+        file.write_all(bytes).map_err(io)?;
+        file.sync_all().map_err(io)?;
+        winfs::rename_new(&file, name.as_ref()).map_err(|e| {
+            if e.kind() == ErrorKind::AlreadyExists {
+                collision()
+            } else {
+                io(e)
+            }
+        })
+    })();
+    if result.is_err() {
+        winfs::discard(&file);
+    }
+    result
 }
 
 fn check_file(file: &File, name: &OsStr, owner: &UserSid) -> Result<()> {

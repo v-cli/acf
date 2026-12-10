@@ -22,23 +22,38 @@ const POLICIES: [(&str, &str); 3] = [
 ];
 
 // Keep released templates intact so old blocks can still be verified and removed.
+macro_rules! v5_body {
+    () => {
+        concat!(
+            include_str!("instructions-v3.md"),
+            "- Start each new document with YAML front matter. Pass `--title` and `--summary` to `acf doc name` and copy `data.frontmatter` to the very top, before the heading. Use a short summary of the purpose and key findings, without secrets or unapproved information. Preserve existing metadata on edits.\n",
+        )
+    };
+}
+
 const CURRENT: (&str, &str) = (
-    "v5",
+    "v7",
     concat!(
-        include_str!("instructions-v3.md"),
-        "- Start each new document with YAML front matter. Pass `--title` and `--summary` to `acf doc name` and copy `data.frontmatter` to the very top, before the heading. Use a short summary of the purpose and key findings, without secrets or unapproved information. Preserve existing metadata on edits.\n",
+        v5_body!(),
+        include_str!("instructions-document-metadata.md"),
+        include_str!("instructions-endnotes.md"),
     ),
 );
-const VERSIONS: [(&str, &str); 5] = [
+const VERSIONS: [(&str, &str); 7] = [
     ("v1", include_str!("instructions-v1.md")),
     ("v2", include_str!("instructions-v2.md")),
     ("v3", include_str!("instructions-v3.md")),
     ("v4", include_str!("instructions-v3.md")),
+    ("v5", v5_body!()),
+    (
+        "v6",
+        concat!(v5_body!(), include_str!("instructions-endnotes.md")),
+    ),
     CURRENT,
 ];
 
 fn editable(version: &str) -> bool {
-    matches!(version, "v4" | "v5")
+    matches!(version, "v4" | "v5" | "v6" | "v7")
 }
 
 fn file_metadata() -> String {
@@ -206,6 +221,10 @@ impl App {
     }
 
     pub fn instructions_status(&self) -> Result<Value> {
+        self.instructions_report(true)
+    }
+
+    pub(crate) fn instructions_report(&self, include_review: bool) -> Result<Value> {
         let (path, text) = self.host_file()?;
         let mut data =
             json!({"path":path,"exists":text.is_some(),"state":"absent","host_load":"unknown"});
@@ -218,15 +237,17 @@ impl App {
                     data["policy"] = json!(b.policy);
                 } else {
                     data["state"] = json!("customized");
-                    data["review"] =
-                        json!({"expected":b.expected(), "current":&text[b.start..b.end]});
+                    if include_review {
+                        data["review"] =
+                            json!({"expected":b.expected(), "current":&text[b.start..b.end]});
+                    }
                 }
             }
             Ok(None) => (),
             Err(e) => {
                 data["state"] = json!("modified");
                 data["reason"] = json!(e.message);
-                if let Some(b) = Managed::locate(text) {
+                if include_review && let Some(b) = Managed::locate(text) {
                     data["review"] =
                         json!({"expected": b.expected(), "current": &text[b.start..b.end]});
                 }

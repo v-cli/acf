@@ -1,6 +1,8 @@
 //! Handle-relative project I/O on local NTFS. Never traverse reparse points
 //! or treat a short-name alias as an authorized source.
-use super::{LIMIT, Node, io, read_text, validate_path};
+use super::{
+    DECLARATION_NAME, LIMIT, Node, RestoreTarget, STATUS_SUMMARY_NAME, io, read_text, validate_path,
+};
 use crate::winfs::{self, DIR_ACCESS, check_dir, child, info, long_name};
 use acf_core::{Result, err};
 use std::{
@@ -65,11 +67,9 @@ impl Project {
         if root.to_str().is_none() {
             return Err(err("invalid_path", "Non-UTF-8 root unsupported"));
         }
-        let m = info(dir).map_err(io)?;
-        let index = (u64::from(m.nFileIndexHigh) << 32) | u64::from(m.nFileIndexLow);
         Ok(Self {
             root,
-            identity: format!("{}:{index}", m.dwVolumeSerialNumber),
+            identity: directory_id(dir)?,
             dirs,
         })
     }
@@ -307,14 +307,153 @@ impl Project {
         }
     }
 
+    // Keep both handles alive until apply finishes; the declaration cannot be
+    // written or replaced while the summary is being installed.
+    fn status_directory(&self, node_id: Uuid) -> Result<(File, File)> {
+        let name = ".acf".as_ref();
+        let dir = child(
+            self.dir(),
+            name,
+            DIR_ACCESS,
+            FILE_OPEN,
+            FILE_DIRECTORY_FILE,
+            None,
+        )
+        .map_err(io)?;
+        check_dir(&dir).map_err(io)?;
+        long_name(&dir, name).map_err(io)?;
+        let node_name = "node.toml".as_ref();
+        let node = winfs::read_locked(&dir, node_name).map_err(io)?;
+        check_text_file(&node)?;
+        long_name(&node, node_name).map_err(io)?;
+        if Node::parse(&read_text(&node)?)?.node_id != node_id {
+            return Err(err(
+                "stale_preview",
+                "Node declaration changed; preview again",
+            ));
+        }
+        Ok((dir, node))
+    }
+
+    fn check_status_summary(file: &File) -> Result<()> {
+        check_text_file(file)?;
+        let name = STATUS_SUMMARY_NAME.as_ref();
+        if long_name(file, name).map_err(io)? != name {
+            return Err(err(
+                "summary_conflict",
+                "A case variant of status.local.md already exists",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read_status_summary(&self, node_id: Uuid) -> Result<Option<String>> {
+        let (dir, _node) = self.status_directory(node_id)?;
+        let name = STATUS_SUMMARY_NAME.as_ref();
+        match child(
+            &dir,
+            name,
+            FILE_GENERIC_READ,
+            FILE_OPEN,
+            FILE_NON_DIRECTORY_FILE,
+            None,
+        ) {
+            Ok(file) => {
+                Self::check_status_summary(&file)?;
+                read_text(file).map(Some)
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io(e)),
+        }
+    }
+
+    pub(crate) fn write_status_summary(
+        &self,
+        node_id: Uuid,
+        before: Option<&str>,
+        after: &str,
+    ) -> Result<()> {
+        let (dir, _node) = self.status_directory(node_id)?;
+        if let Some(before) = before {
+            let name = STATUS_SUMMARY_NAME.as_ref();
+            let mut file = winfs::open_text_exclusive(&dir, name, false).map_err(io)?;
+            Self::check_status_summary(&file)?;
+            if read_text(&file)? != before {
+                return Err(err(
+                    "stale_preview",
+                    "Status summary changed; preview again",
+                ));
+            }
+            super::replace_text(&mut file, before, after)
+        } else {
+            Self::install_new(&dir, STATUS_SUMMARY_NAME, after)
+        }
+    }
+
+    fn recovery_dir(&self) -> Result<Option<(File, RestoreTarget)>> {
+        let name = ".acf".as_ref();
+        let dir = match child(
+            self.dir(),
+            name,
+            DIR_ACCESS,
+            FILE_OPEN,
+            FILE_DIRECTORY_FILE,
+            None,
+        ) {
+            Ok(dir) => dir,
+            Err(e) if e.kind() == ErrorKind::NotFound && !self.has_acf()? => return Ok(None),
+            Err(_) => {
+                return Err(err(
+                    "node_conflict",
+                    ".acf is not an accessible, ordinary directory",
+                ));
+            }
+        };
+        check_dir(&dir).map_err(io)?;
+        if long_name(&dir, name).map_err(io)? != name {
+            return Err(err(
+                "node_conflict",
+                "A case variant of .acf already exists",
+            ));
+        }
+        let target = RestoreTarget::ExistingDirectory(directory_id(&dir)?);
+        Ok(Some((dir, target)))
+    }
+
+    pub(crate) fn missing_declaration_target(&self) -> Result<Option<RestoreTarget>> {
+        let Some((dir, target)) = self.recovery_dir()? else {
+            return Ok(Some(RestoreTarget::NewDirectory));
+        };
+        if entry_exists(&dir, DECLARATION_NAME)? {
+            return Ok(None);
+        }
+        Ok(Some(target))
+    }
+
+    pub(crate) fn restore_declaration(&self, target: &RestoreTarget, node: &Node) -> Result<()> {
+        let stale = || err("stale_preview", "Recovery target changed; preview again");
+        match self.recovery_dir()? {
+            None if *target == RestoreTarget::NewDirectory => self.install_declaration(node),
+            Some((dir, current)) if current == *target => {
+                if entry_exists(&dir, DECLARATION_NAME)? {
+                    return Err(stale());
+                }
+                Self::install_new(&dir, DECLARATION_NAME, &node.render())
+            }
+            _ => Err(stale()),
+        }
+    }
+
     pub fn init(&self) -> Result<Node> {
         if self.has_acf()? {
             return Err(err("node_conflict", ".acf already exists"));
         }
-        let node = Node {
-            schema_version: 1,
-            node_id: Uuid::new_v4(),
-        };
+        let node = Node::declaration(Uuid::new_v4());
+        self.install_declaration(&node)?;
+        Ok(node)
+    }
+
+    fn install_declaration(&self, node: &Node) -> Result<()> {
         let stage = format!(".acf-init-{}", Uuid::new_v4());
         let dir = child(
             self.dir(),
@@ -327,8 +466,9 @@ impl Project {
         .map_err(io)?;
         let result = (|| {
             check_dir(&dir).map_err(io)?;
-            let mut file = new_file(&dir, "node.toml")?;
-            if let Err(e) = writeln!(file, "schema_version = 1\nnode_id = \"{}\"", node.node_id)
+            let mut file = new_file(&dir, DECLARATION_NAME)?;
+            if let Err(e) = file
+                .write_all(node.render().as_bytes())
                 .and_then(|()| file.sync_all())
             {
                 winfs::discard(&file);
@@ -339,7 +479,7 @@ impl Project {
             if let Err(e) = winfs::rename_new(&dir, ".acf".as_ref()) {
                 if let Ok(tmp) = child(
                     &dir,
-                    "node.toml".as_ref(),
+                    DECLARATION_NAME.as_ref(),
                     DELETE,
                     FILE_OPEN,
                     FILE_NON_DIRECTORY_FILE,
@@ -358,9 +498,14 @@ impl Project {
         if result.is_err() {
             winfs::discard(&dir);
         }
-        result?;
-        Ok(node)
+        result
     }
+}
+
+fn directory_id(dir: &File) -> Result<String> {
+    let m = info(dir).map_err(io)?;
+    let index = (u64::from(m.nFileIndexHigh) << 32) | u64::from(m.nFileIndexLow);
+    Ok(format!("{}:{index}", m.dwVolumeSerialNumber))
 }
 
 fn check_text_file(file: &File) -> Result<()> {

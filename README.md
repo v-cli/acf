@@ -159,8 +159,11 @@ acf init                   # show setup help; no writes
 acf init --preview --json  # inspect the proposed declaration, grants, and instructions
 acf init --yes             # initialize, register a local mount, and install project instructions
 # To apply only a reviewed preview: acf init --apply <token> --yes
-acf status --json          # review the current grants
+acf status --explain       # diagnose the declaration, mount, and instructions together
+acf status --json          # review the full current grant list
 ```
+
+`acf status --explain` is a read-only report: it distinguishes an absent, active, detached, conflicting, or unavailable local mount; summarizes grants only for an identity-checked active mount; and reports whether the instruction block is installed without claiming that a host loaded it. It does not open private records, read granted source files, write a project summary, or run optional startup update notices. An unrecognized `.acf/` is never treated as an uninitialized project. With `--explain --json`, `ok: true` means a report was produced, even if a check reports `conflict` or `unavailable`; inspect the individual states and `next_steps`. The original `acf status --json` output and errors are unchanged.
 
 `acf init` grants read access to `README.md`, `docs/`, and `.docs/`, even if they do not exist yet. It does not create those paths or scan the directories. It also installs the managed block in `AGENTS.md`, just like `acf on`, without changing an existing persistence policy. Use `acf init --no-instructions --yes` to leave the instruction file untouched. If applying a reviewed preview with `--no-instructions`, pass the flag both times. Select a specific file in a granted directory with `acf context build --goal "Review the project docs" --path docs/overview.md`. Directory grants cover eligible text files (including subdirectories) on demand; hidden subpaths, credential paths, and links remain excluded. `index` tracks only individually granted files.
 
@@ -179,6 +182,33 @@ Review the replacement list, then repeat the command with `--apply <token> --yes
 - **Detach:** Preview `node detach`, then apply it to disable the mount. Detaching does not delete project documents or local records.
 
 Use `acf <command> -h` for arguments and `acf capabilities --json` for the operations supported by your binary. An agent can use the same CLI; `acf resource skill` shows the bundled instructions without installing a global hook.
+
+### Recover a missing project declaration
+
+If `.acf/node.toml` was deleted, run `acf status --explain` from the original working copy. If recovery is available, review the proposed declaration (`data.details.after`) before confirming:
+
+```sh
+acf node restore-declaration --json
+acf node restore-declaration --apply <token> --yes --json
+acf status --explain
+```
+
+ACF reconstructs the minimal declaration (schema version and original Node ID) from the existing local registration. It creates `.acf/` only if missing and writes only the missing `node.toml`. It never overwrites an existing entry, even if the entry is unreadable or invalid. The registered project path and directory identity must match, and the operation does not change the mount, grants, task history, or instructions. A detached mount stays detached. External mounts and identity-conflicting working copies are not recovery targets. If you know the working copy was moved, copied, or rebuilt, do not use this command: it checks the registered path and filesystem identity, not project content or history.
+
+This is not a backup of `.acf/`: shared Markdown, routes, comments from the old declaration, and other files are not restored. Recover those from version control or a separate backup. Private records remain in the existing local store; normal grant and source checks still apply when you resume a task.
+
+### Save a local status summary (optional)
+
+For an initialized project, save a Markdown snapshot you can open directly from `.acf/`. First inspect `data.details.after`, then apply the exact reviewed preview:
+
+```sh
+acf status --write-summary --json
+acf status --write-summary --apply <token> --yes --json
+```
+
+The command creates or refreshes `.acf/status.local.md`. It reports the snapshot time, local mount and instruction states, and grant counts. It omits private records, machine identities, absolute paths and grant paths. To include the active grant paths as project-relative text, repeat `--include-grant-paths` in **both** commands. A changed grant list or target file requires a fresh preview. ACF refuses to overwrite an unknown or hand-edited summary; move it aside if you want to preserve it. A valid declaration is required: `acf on` by itself, an external mount, or a conflicting mount cannot produce the file.
+
+This is an opt-in snapshot, not a recovery copy, an ACF source, or proof of current authorization. No other command refreshes it, including after grant revocation. You may delete it or regenerate it without paths. If your checkout is versioned, consider ignoring `/.acf/status.local.md` locally and checking your backup or sync rules separately; ACF does not edit those rules. Refreshes of existing summaries use in-place writes; if interrupted, use live diagnostics and move the damaged summary aside before regenerating it.
 
 ### Install or remove project instructions (optional)
 
@@ -206,9 +236,19 @@ If the file changes after the preview, ACF will not silently overwrite it. The l
 
 By default a new install authorizes **no persistence**. Choose a standing instruction explicitly with `acf on --policy private` (checkpoints and private candidates) or `--policy shared` (also reviewed, evidence-backed project candidate notes). Use the same `--policy` when applying a token. Repeat installation without a policy to retain the current choice; pass `--policy read-only` to withdraw standing write authorization. These are agent instructions, not access controls. Project approvals, explicit user restrictions and runtime checks still apply. Detailed procedures are bundled in `acf resource skill --json`.
 
-ACF creates `AGENTS.md` if absent, or uses the existing case spelling (for example `agents.md`; not all hosts recognize it). Ambiguous filenames are rejected. It inserts a versioned block before the body, after any UTF-8 BOM and YAML front matter, without reformatting other bytes. You can edit the text between the markers directly. Status reports a valid edited v4 or v5 block as `customized`, and running `acf on` again preserves your edits. To change the policy or remove a customized block, edit the file directly; ACF will not overwrite or delete your text. Malformed markers and edited legacy blocks require manual review (`modified`). Removal of an intact block deletes a file only when ACF created it and the file contains nothing else. Only bounded (128 KiB), single-link regular UTF-8 text files are supported. Edits to existing files are in place, not crash-atomic; Linux locks are advisory. Avoid simultaneous edits during apply.
+ACF creates `AGENTS.md` if absent, or uses the existing case spelling (for example `agents.md`; not all hosts recognize it). Ambiguous filenames are rejected. It inserts a versioned block before the body, after any UTF-8 BOM and YAML front matter, without reformatting other bytes. You can edit the text between the markers directly. Status reports a valid edited v4–v7 block as `customized`, and running `acf on` again preserves your edits. To change the policy or remove a customized block, edit the file directly; ACF will not overwrite or delete your text. Malformed markers and edited legacy blocks require manual review (`modified`). Removal of an intact block deletes a file only when ACF created it and the file contains nothing else. Only bounded (128 KiB), single-link regular UTF-8 text files are supported. Edits to existing files are in place, not crash-atomic; Linux locks are advisory. Avoid simultaneous edits during apply.
 
-Installing the binary alone does not change a project's naming behavior. `acf on` writes the full naming rule below into `AGENTS.md` under **New Markdown filenames**; the host must load the file for the agent to see it. Preview and apply `acf on` again to upgrade an intact v1–v4 block to v5 while retaining its persistence policy. New `AGENTS.md` files start with YAML front matter; existing front matter is preserved. The v5 marker omits the digest and the default `read-only` label; approval for persisting records is separate from editing the file. `acf instructions status --json` reports `block_version`.
+Installing the binary alone does not change project behavior. The host must load `AGENTS.md` for the agent to see the naming, document metadata and endnote rules. Preview and apply `acf on` again to upgrade an intact v1–v6 block to v7 while retaining its persistence policy. If the block is customized, add the rule manually to preserve your edits. New `AGENTS.md` files start with YAML front matter; existing front matter is preserved. The v7 marker omits the digest and the default `read-only` label; approval for persisting records is separate from editing the file. `acf instructions status --json` reports `block_version`.
+
+The endnote rule, introduced in v6, asks the agent to add a separate endnote section to **every task's final reply**, including read-only tasks. It covers only this task's actual changes under `.acf/` or to files covered by the active source grants (individually granted files, granted directories, and eligible files within them). Use a link to each changed path where the host supports it, otherwise use a code-formatted path. A reply with changes might end like this:
+
+---
+
+**ACF change endnotes**
+
+1. [README.md](README.md) — Edited: clarified setup prerequisites.
+
+If nothing in scope changed, say so explicitly. If grant status is unavailable and could affect the report, distinguish confirmed `.acf/` changes from unverified grant coverage. ACF does not monitor edits, generate replies, or grant permission to write these files.
 
 ### Name new project documents
 
@@ -225,6 +265,18 @@ acf doc name --keywords NameRules --created-date 20261114 --json
 Use `data.filename` in the intended directory. The format is `<reverse-date>-<PascalCaseKeywords>[-<collision-key>]-<YYYYMMDD>.md`, where the reverse date is `99999999 - YYYYMMDD`, padded to eight digits. It defaults to today's UTC date, so sorting by filename puts newer creation dates first. Titles and content do not have to be in English.
 
 Copy `data.frontmatter` to the very first line of the new file, before its Markdown heading. It includes `title`, `kind`, `summary`, and the same UTC creation date used in the filename. Supply `--title` and `--summary` for a meaningful preview; without them the title defaults to the keywords and the summary is `null`. The command needs no mount and does not check for collisions, create directories or write files. Check the destination for case-insensitive collisions before creating a file. If it is the same document, update it in place; for a distinct one, refine the keywords or supply `--collision-key <short-lowercase-alphanumeric-key>`. Do not overwrite on collision. Existing files and required stable names such as `README.md` and `overview.md` stay unchanged.
+
+The four fields from `acf doc name` are a starting point, not a fixed schema for ordinary documentation. Before the closing `---`, tailor `kind` and add fields that help readers and tools compare documents of the same type. Reuse the project's established field names, types and status values; otherwise use concise `snake_case` keys. For example, a development plan might use:
+
+```yaml
+kind: development-plan
+status: in-progress
+in_progress:
+  - "Implement document metadata guidance."
+next_priority: "Verify the upgrade preserves customized instructions."
+```
+
+Replace the starter `kind` rather than duplicating it. Add only known, useful values; update progress metadata when the work changes, while keeping `created_at` and unrelated metadata intact. Reports and decisions can use different fields. This does not change `acf doc name --json` or the schemas of ACF-managed records.
 
 ### Front matter in ACF-generated Markdown
 
@@ -246,12 +298,34 @@ acf @argsForNote --apply $preview.data.preview_token --yes --json
 
 A revision mismatch or a file edit after preview (even without a revision bump) prevents the update. Re-read the file, merge the text you want to keep, and preview again. ACF checks the file and re-compares its original contents under an exclusive handle before writing. It tries to restore the original if writing or syncing fails. The update is in place, **not atomic** across a process crash or power loss.
 
+## Back up or migrate a project's ACF data
+
+Keep two separate backups. For **project-owned files**, version `.acf/node.toml`, the shared `.acf/knowledge/` files and adopted policy or route files in Git, or store them in an approved project backup. Git only recovers files actually committed and available in the backup. Keep generated `.acf/status.local.md`, credentials and private backup files out of project history. Restore shared files from that project backup; ACF does not copy them into its private backups or recursively collect `.acf/`.
+
+For **private history**, use an explicit snapshot from the current active mount:
+
+```sh
+acf backup create --json                    # review path, backup ID and record counts
+acf backup create --apply <token> --yes --json
+acf backup inspect <backup-id> --json        # check contents structurally; show counts only
+```
+
+This is a consistent logical snapshot of SQLite records, not a copy of a live database file. It includes private memories, task checkpoints and run records (up to 2,048 records, 1 MiB per record and 32 MiB per snapshot). If any referenced source is no longer granted, the command refuses to copy the snapshot instead of silently omitting records. No registry, grants, project files, source file copies, cache or credentials are collected by the command. The file may still contain sensitive information present in private records. Backup files use the existing private storage rules in `<ACF data>/backups/<backup-id>.json`; they are **not encrypted**. No files are created on preview. Snapshots are immutable to ACF, with no automatic expiration or deletion. Keep only as many as you need, and remove selected copies manually from each storage location. Neither deleting a backup nor revoking a grant deletes copies already made elsewhere.
+
+To recover private history or migrate it to another checkout of **the same logical node**:
+
+1. Restore the project files, including the original `.acf/node.toml`, from the project backup (or use `node restore-declaration` if only the declaration was deleted and the original registration still matches). Mount the target normally and approve its grant list independently. Do not copy `registry.sqlite` or create a replacement Node ID for this migration.
+2. If using a different data root, copy the snapshot to its protected `<ACF data>/backups/` folder with the same filename. Keep the folder and file private (mode `0700` and `0600` on Linux; inherit the private ACF directory ACL on Windows). Use `acf paths --json` to locate the root. For disk loss, keep an independent copy on trusted encrypted storage. Import only your own or otherwise trusted snapshots: the SHA-256 ID detects corruption, not authorship.
+3. In the target project, review `acf backup restore <backup-id> --json`, then repeat with `--apply <token> --yes --json`. The target must be active, have the same Node ID, cover every saved evidence path, and have no existing private records. Restore never merges or overwrites a non-empty database and never grants access. For a new mount it rebinds records to that Mount ID; record IDs, revisions and evidence fingerprints are preserved. Previously verified memories return as candidates and require verification again. Resume still checks source changes and does not replay actions.
+
+The private backup and the project backup are complementary. Neither automatically captures the other, and neither operation is triggered by `acf on`, `status`, or a task reply.
+
 ## Where the data lives
 
 | Location | Contents |
 | --- | --- |
 | Project repository | The optional `.acf/node.toml` declaration and Markdown you explicitly share. `AGENTS.md` is left alone unless you explicitly install or remove the managed instruction block. |
-| User data directory | Local mount registrations, private knowledge, task checkpoints, and run records. Each working copy has its own state. |
+| User data directory | Local mount registrations, private knowledge, task checkpoints, run records, and explicitly created private snapshots under `backups/`. Each working copy has its own live state. |
 | User cache directory | Rebuildable source fingerprints. Clearing the cache does not erase a checkpoint. |
 
 Run `acf paths --json` to see the actual locations. `ACF_DATA_HOME` and `ACF_CACHE_HOME` can override them separately; choose absolute, non-overlapping paths outside the project and the installation directory. On Windows the defaults are `%LOCALAPPDATA%\v-cli\acf\data` and `%LOCALAPPDATA%\v-cli\acf\cache`. For overrides, prefer directories that do not exist yet so ACF can create them with private permissions. Existing storage must have access limited to the current user, SYSTEM, and local Administrators, including permissions inherited by new database files. ACF does not change existing permissions.
@@ -269,6 +343,6 @@ scripts/smoke-installed.sh "$(command -v acf)"
 
 This release supports a single project at a time. The Windows target is Windows 10 version 1803 or later and Windows 11. Project and storage paths must be on local fixed NTFS drives, without network shares, reparse points (including junctions and symlinks), or case-sensitive directories. Use `/` and long file names for project-relative source grants. Alpha.1 Windows mount identities are recognized on read when their volume and directory IDs still match. This does not rewrite the registry, reset grants, or create another mount.
 
-ACF does not listen to conversations, synchronize memory across projects, or provide a full backup and restore workflow. Keep independent backups of important records.
+ACF does not listen to conversations, synchronize memory across projects, or make automatic backups. Keep independent backups of important records.
 
 License: [Apache-2.0](LICENSE).

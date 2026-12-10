@@ -1,7 +1,12 @@
 use super::io;
 use acf_core::{Result, err};
+use rustix::{
+    fs::{self as fd, Mode, OFlags, RenameFlags},
+    io::Errno,
+};
 use std::{
     fs::{self, File},
+    io::Write,
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Component, Path, PathBuf},
 };
@@ -75,4 +80,95 @@ pub fn prepare(base: &Path, path: &Path, create: bool) -> Result<Option<Prepared
     }
     let file = exists.then(|| File::open(path)).transpose().map_err(io)?;
     Ok(Some(Prepared { file }))
+}
+
+const BACKUP_DIR: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+fn check_private(file: &File, directory: bool) -> Result<()> {
+    let m = file.metadata().map_err(io)?;
+    if m.uid() != rustix::process::geteuid().as_raw()
+        || m.mode() & 0o077 != 0
+        || (!directory && (!m.is_file() || m.nlink() != 1))
+    {
+        return Err(err(
+            "unsafe_storage",
+            "Backups require private user-owned directories and single-link files",
+        ));
+    }
+    Ok(())
+}
+
+fn backup_dir(base: &Path, create: bool) -> Result<Option<File>> {
+    normalize(base)?;
+    let root: File = match fd::open(base, BACKUP_DIR, Mode::empty()) {
+        Ok(f) => f.into(),
+        Err(Errno::NOENT) if !create => return Ok(None),
+        Err(e) => return Err(io(e)),
+    };
+    check_private(&root, true)?;
+    if create {
+        match fd::mkdirat(&root, "backups", Mode::from_raw_mode(0o700)) {
+            Ok(()) => root.sync_all().map_err(io)?,
+            Err(Errno::EXIST) => (),
+            Err(e) => return Err(io(e)),
+        }
+    }
+    let dir: File = match fd::openat(&root, "backups", BACKUP_DIR, Mode::empty()) {
+        Ok(f) => f.into(),
+        Err(Errno::NOENT) if !create => return Ok(None),
+        Err(e) => return Err(io(e)),
+    };
+    check_private(&dir, true)?;
+    Ok(Some(dir))
+}
+
+pub(super) fn read_backup(base: &Path, name: &str) -> Result<Option<File>> {
+    let Some(dir) = backup_dir(base, false)? else {
+        return Ok(None);
+    };
+    let f: File = match fd::openat(
+        &dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(f) => f.into(),
+        Err(Errno::NOENT) => return Ok(None),
+        Err(e) => return Err(io(e)),
+    };
+    check_private(&f, false)?;
+    Ok(Some(f))
+}
+
+pub(super) fn write_backup(base: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    let dir = backup_dir(base, true)?.expect("creation must return a directory");
+    let tmp = format!(".acf-backup-{}", uuid::Uuid::new_v4());
+    let mut file: File = fd::openat(
+        &dir,
+        tmp.as_str(),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o600),
+    )
+    .map_err(io)?
+    .into();
+    let result = (|| {
+        check_private(&file, false)?;
+        file.write_all(bytes).map_err(io)?;
+        file.sync_all().map_err(io)?;
+        fd::renameat_with(&dir, tmp.as_str(), &dir, name, RenameFlags::NOREPLACE).map_err(|e| {
+            if e == Errno::EXIST {
+                err("name_conflict", "Backup already exists")
+            } else {
+                io(e)
+            }
+        })?;
+        dir.sync_all().map_err(io)
+    })();
+    if result.is_err() {
+        let _ = fd::unlinkat(&dir, tmp.as_str(), fd::AtFlags::empty());
+    }
+    result
 }

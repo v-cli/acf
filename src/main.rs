@@ -76,7 +76,23 @@ enum Command {
     /// Show where ACF stores local data and cache files.
     Paths,
     /// Show the project declaration, local mount, and source grants.
-    Status,
+    Status {
+        /// Diagnose declaration, mount and instruction status without opening private records or writing files.
+        #[arg(long)]
+        explain: bool,
+        /// Preview writing .acf/status.local.md (requires a valid project declaration).
+        #[arg(long, conflicts_with = "explain")]
+        write_summary: bool,
+        /// Also disclose active project-relative grant paths in the summary.
+        #[arg(long, requires = "write_summary")]
+        include_grant_paths: bool,
+        /// Apply only the exact reviewed summary preview.
+        #[arg(long, requires_all = ["write_summary", "yes"])]
+        apply: Option<String>,
+        /// Confirm writing the reviewed summary; requires --apply.
+        #[arg(long, requires = "apply")]
+        yes: bool,
+    },
     /// Identify project files to consider before granting access.
     Inspect,
     /// Set up a project with default read grants and project instructions.
@@ -114,7 +130,7 @@ enum Command {
     },
     /// Preview and confirm removal of project instructions; does not disable a mount.
     Off(SwitchArgs),
-    /// Create a project declaration, attach a local mount, or detach it.
+    /// Create or recover a project declaration, attach a local mount, or detach it.
     #[command(subcommand)]
     Node(Node),
     /// Build a context bundle or explain why sources were selected.
@@ -129,6 +145,9 @@ enum Command {
     /// Record task outcomes and export reviewed summaries.
     #[command(subcommand)]
     Run(Run),
+    /// Create, inspect, or restore explicit local snapshots of private records.
+    #[command(subcommand)]
+    Backup(Backup),
 }
 #[derive(Args)]
 struct Apply {
@@ -189,9 +208,24 @@ enum Doc {
     },
 }
 #[derive(Subcommand)]
+enum Backup {
+    /// Preview a private snapshot of the current mount's records.
+    Create(Apply),
+    /// Validate a backup and show metadata without exposing record contents.
+    Inspect { id: String },
+    /// Import into an empty active mount of the same logical node without granting access.
+    Restore {
+        id: String,
+        #[command(flatten)]
+        write: Apply,
+    },
+}
+#[derive(Subcommand)]
 enum Node {
     /// Preview or create a minimal ACF node declaration.
     Init(Apply),
+    /// Restore a missing declaration for the same registered working copy without changing its mount.
+    RestoreDeclaration(Apply),
     /// Register this project and replace its list of readable sources.
     Attach {
         #[arg(long)]
@@ -398,6 +432,8 @@ fn capabilities() -> Value {
         ("resource", "none"),
         ("doc name", "none"),
         ("status", "none"),
+        ("status --explain", "none"),
+        ("status --write-summary", "project"),
         ("inspect", "none"),
         ("init", "project"),
         ("instructions status", "none"),
@@ -410,6 +446,7 @@ fn capabilities() -> Value {
         ("memory search", "none"),
         ("memory verify-quote", "local"),
         ("node init", "project"),
+        ("node restore-declaration", "project"),
         ("node attach", "local"),
         ("node detach", "local"),
         ("context build", "none"),
@@ -427,20 +464,27 @@ fn capabilities() -> Value {
         ("run export", "project"),
         ("run show", "none"),
         ("run list", "none"),
+        ("backup create", "local"),
+        ("backup inspect", "none"),
+        ("backup restore", "local"),
     ];
     let preview_apply = [
         "init",
+        "status --write-summary",
         "instructions install",
         "instructions remove",
         "on",
         "off",
         "node init",
+        "node restore-declaration",
         "node attach",
         "node detach",
         "memory share-new",
         #[cfg(windows)]
         "memory share-update",
         "run export",
+        "backup create",
+        "backup restore",
     ];
     json!({"platform":std::env::consts::OS,"commands":names.iter().map(|(name,w)|json!({"name":name,"writeScope":w,"readOnly":*w=="none","requiresNetwork":matches!(*name,"update --check" | "update --from" | "update --online")})).collect::<Vec<_>>(),"previewApply":preview_apply,"retrieval":"bounded-direct","storage":"sqlite-delete-journal","host":"explicit-cli-tool-call","injectionReceipts":false,"network":true,"networkByDefault":false,"startupNotices":"separate-user-opt-in","executesProjectCode":false,"resources":RESOURCES.iter().map(|r|r.0).collect::<Vec<_>>()})
 }
@@ -529,7 +573,16 @@ fn dispatch(cli: Cli) -> Result<Value> {
         && !cli.non_interactive
         && !matches!(
             &cli.command,
-            Command::Capabilities | Command::Version | Command::Init { .. }
+            Command::Capabilities
+                | Command::Version
+                | Command::Init { .. }
+                | Command::Status { explain: true, .. }
+                | Command::Status {
+                    write_summary: true,
+                    ..
+                }
+                | Command::Node(Node::RestoreDeclaration(_))
+                | Command::Backup(_)
         )
     {
         notices::startup(&cli.project);
@@ -575,7 +628,14 @@ fn dispatch(cli: Cli) -> Result<Value> {
     }
     let a = App::open(&cli.project)?;
     match cli.command {
-        Command::Status => a.status(),
+        Command::Status { explain: true, .. } => Ok(a.status_explain()),
+        Command::Status {
+            write_summary: true,
+            include_grant_paths,
+            apply,
+            ..
+        } => a.status_summary(include_grant_paths, apply.as_deref()),
+        Command::Status { .. } => a.status(),
         Command::Inspect => a.inspect(),
         Command::Init {
             no_instructions,
@@ -618,6 +678,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
             a.verify_quote(id, expected, &source)
         }
         Command::Node(Node::Init(w)) => a.init(w.apply.as_deref()),
+        Command::Node(Node::RestoreDeclaration(w)) => a.restore_declaration(w.apply.as_deref()),
         Command::Node(Node::Attach {
             external,
             source,
@@ -693,6 +754,11 @@ fn dispatch(cli: Cli) -> Result<Value> {
             confirm(yes)?;
             a.run(task, &action, &outcome, &source)
         }
+        Command::Backup(Backup::Create(w)) => a.backup_create(w.apply.as_deref()),
+        Command::Backup(Backup::Inspect { id }) => a.backup_inspect(&id),
+        Command::Backup(Backup::Restore { id, write }) => {
+            a.backup_restore(&id, write.apply.as_deref())
+        }
         Command::Run(Run::List) => a.list("run"),
         Command::Run(Run::Show { id }) => a.read_record("run", id),
         _ => unreachable!(),
@@ -741,7 +807,9 @@ fn main() -> ExitCode {
                 | "node_conflict"
                 | "name_conflict"
                 | "stale_preview"
-                | "instructions_conflict" => 3,
+                | "instructions_conflict"
+                | "summary_conflict"
+                | "backup_conflict" => 3,
                 "approval_required" | "not_granted" | "budget_blocked" | "required_unavailable" => {
                     4
                 }

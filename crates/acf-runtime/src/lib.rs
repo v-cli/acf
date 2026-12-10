@@ -1,15 +1,19 @@
 //! Single-node use cases. No host or repository code execution.
 #[cfg(not(any(target_os = "linux", windows)))]
 compile_error!("ACF supports Linux and Windows");
+mod backup;
 mod export;
 mod index;
 mod instructions;
 mod markdown;
 mod memory;
 mod project;
+mod recovery;
 mod routes;
 #[cfg(any(windows, test))]
 mod shared_update;
+mod status;
+mod status_summary;
 mod storage;
 #[cfg(windows)]
 mod winfs;
@@ -57,16 +61,27 @@ impl App {
         paths.check_project(&p)?;
         Ok(Self { p, paths })
     }
-    fn guard(&self, action: &str, details: &Value, apply: Option<&str>) -> Result<Option<Value>> {
+    fn preview_time(apply: Option<&str>) -> Result<i64> {
         let now = Utc::now().timestamp();
-        let issued = match apply {
+        match apply {
             Some(t) => t
                 .split_once('.')
                 .and_then(|(s, _)| s.parse::<i64>().ok())
                 .filter(|n| *n <= now && *n >= now - 600)
-                .ok_or_else(|| err("stale_preview", "Invalid or expired preview; preview again"))?,
-            None => now,
-        };
+                .ok_or_else(|| err("stale_preview", "Invalid or expired preview; preview again")),
+            None => Ok(now),
+        }
+    }
+    fn guard(&self, action: &str, details: &Value, apply: Option<&str>) -> Result<Option<Value>> {
+        self.guard_at(action, details, apply, Self::preview_time(apply)?)
+    }
+    fn guard_at(
+        &self,
+        action: &str,
+        details: &Value,
+        apply: Option<&str>,
+        issued: i64,
+    ) -> Result<Option<Value>> {
         let digest = hash(
             json!([
                 "acf.plan.v1",
@@ -117,9 +132,7 @@ impl App {
             .filter(|m| m.active)
             .ok_or_else(|| err("not_attached", "Project not attached"))?;
         let n = self.p.node()?;
-        if m.identity != self.p.identity
-            || n.as_ref().map(|n| n.node_id) != (!m.external).then_some(m.scope.node_id)
-        {
+        if self.mount_mismatch(&m, n.as_ref()).is_some() {
             return Err(err(
                 "mount_conflict",
                 "Project identity changed; no state accessed",

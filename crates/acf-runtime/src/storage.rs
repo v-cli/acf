@@ -1,7 +1,7 @@
 //! User-owned state, disjoint from both the project and disposable cache.
 mod notices;
 use crate::project::Project;
-use acf_core::{Grant, Result, Scope, err};
+use acf_core::{Grant, Result, Scope, err, hash};
 pub use notices::{NoticeRow, NoticeStore};
 use rusqlite::{Connection as SqlConnection, OpenFlags as F, OptionalExtension, params};
 use serde::Serialize;
@@ -146,6 +146,49 @@ impl Roots {
         )
     }
 }
+pub(crate) const BACKUP_LIMIT: usize = 32 * 1024 * 1024;
+
+fn backup_name(id: &str) -> Result<String> {
+    if id.len() != 64 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(err(
+            "invalid_input",
+            "Expected the 64-character lowercase backup ID",
+        ));
+    }
+    Ok(format!("{id}.json"))
+}
+
+impl Roots {
+    pub(crate) fn backup_path(&self, id: &str) -> Result<PathBuf> {
+        Ok(self.data.join("backups").join(backup_name(id)?))
+    }
+
+    pub(crate) fn read_backup(&self, id: &str) -> Result<Vec<u8>> {
+        let name = backup_name(id)?;
+        let file = platform::read_backup(&self.data, &name)?.ok_or_else(|| {
+            err(
+                "not_found",
+                "No such backup in the configured ACF data directory",
+            )
+        })?;
+        let mut bytes = Vec::new();
+        file.take(BACKUP_LIMIT as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(io)?;
+        if bytes.len() > BACKUP_LIMIT {
+            return Err(err("limit", "Backup exceeds the size limit"));
+        }
+        if hash(&bytes) != id {
+            return Err(err("invalid_backup", "Backup digest does not match its ID"));
+        }
+        Ok(bytes)
+    }
+
+    pub(crate) fn write_backup(&self, id: &str, bytes: &[u8]) -> Result<()> {
+        platform::write_backup(&self.data, &backup_name(id)?, bytes)
+    }
+}
+
 const REGISTRY: &str = "CREATE TABLE mounts(path TEXT PRIMARY KEY, identity TEXT NOT NULL,node TEXT NOT NULL,mount TEXT UNIQUE NOT NULL, external INTEGER NOT NULL,active INTEGER NOT NULL, grants TEXT NOT NULL);";
 const STATE: &str = "CREATE TABLE records(kind TEXT NOT NULL,id TEXT NOT NULL,revision INTEGER NOT NULL,updated TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(kind,id));";
 fn open(

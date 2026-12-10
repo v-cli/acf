@@ -1,6 +1,6 @@
 //! Linux project I/O is relative to open directory descriptors. Never follow a
 //! project-provided symlink or open a special file for blocking I/O.
-use super::{LIMIT, Node, io, read_text};
+use super::{DECLARATION_NAME, LIMIT, Node, RestoreTarget, STATUS_SUMMARY_NAME, io, read_text};
 use acf_core::{Result, err};
 use rustix::fs::{self, Mode, OFlags, RenameFlags};
 use std::{
@@ -65,9 +65,12 @@ impl Project {
     }
     pub(crate) fn read_raw(&self, path: &str, _source: bool) -> Result<String> {
         let (parent, name) = self.parent(path)?;
+        Self::read_project_text(&parent, &name)
+    }
+    fn read_project_text(parent: &File, name: &str) -> Result<String> {
         let file: File = fs::openat(
             parent,
-            name.as_str(),
+            name,
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
             Mode::empty(),
         )
@@ -185,8 +188,19 @@ impl Project {
         let Some(before) = before else {
             return Self::install_new(&self.dir, path, after.unwrap());
         };
-        let mut file: File = fs::openat(
-            &self.dir,
+        let mut file = Self::lock_reviewed_text(&self.dir, path, before)?;
+        if let Some(after) = after {
+            super::replace_text(&mut file, before, after)
+        } else {
+            fs::unlinkat(&self.dir, path, fs::AtFlags::empty()).map_err(io)?;
+            self.dir.sync_all().map_err(io)
+        }
+    }
+
+    fn lock_reviewed_text(dir: &File, path: &str, before: &str) -> Result<File> {
+        let stale = || err("stale_preview", "Project file changed; preview again");
+        let file: File = fs::openat(
+            dir,
             path,
             OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
             Mode::empty(),
@@ -198,27 +212,151 @@ impl Project {
         if !m.is_file() || m.nlink() != 1 || m.len() > LIMIT as u64 || read_text(&file)? != before {
             return Err(stale());
         }
-        let name = fs::statat(&self.dir, path, fs::AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
+        let name = fs::statat(dir, path, fs::AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
         if name.st_dev != m.dev() || name.st_ino != m.ino() || name.st_nlink != 1 {
             return Err(stale());
         }
-        if let Some(after) = after {
-            super::replace_text(&mut file, before, after)
+        Ok(file)
+    }
+
+    fn check_status_directory(&self, dir: &File, node_id: Uuid) -> Result<()> {
+        let m = dir.metadata().map_err(io)?;
+        let name = fs::statat(&self.dir, ".acf", fs::AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
+        if m.dev() != name.st_dev
+            || m.ino() != name.st_ino
+            || Node::parse(&Self::read_project_text(dir, "node.toml")?)?.node_id != node_id
+        {
+            return Err(err(
+                "stale_preview",
+                "Node declaration changed; preview again",
+            ));
+        }
+        Ok(())
+    }
+
+    fn exact_entry(dir: &File, expected: &str, conflict: &'static str) -> Result<bool> {
+        let mut found = false;
+        for (i, entry) in fs::Dir::read_from(dir).map_err(io)?.take(10001).enumerate() {
+            if i == 10000 {
+                return Err(err("limit", "Too many sibling entries"));
+            }
+            let entry = entry.map_err(io)?;
+            let bytes = entry.file_name().to_bytes();
+            if bytes.eq_ignore_ascii_case(expected.as_bytes()) {
+                if bytes != expected.as_bytes() {
+                    return Err(err(
+                        conflict,
+                        format!("A case variant of {expected} already exists"),
+                    ));
+                }
+                found = true;
+            }
+        }
+        Ok(found)
+    }
+
+    pub(crate) fn read_status_summary(&self, node_id: Uuid) -> Result<Option<String>> {
+        let dir: File = fs::openat(&self.dir, ".acf", DIR, Mode::empty())
+            .map_err(io)?
+            .into();
+        self.check_status_directory(&dir, node_id)?;
+        if Self::exact_entry(&dir, STATUS_SUMMARY_NAME, "summary_conflict")? {
+            Ok(Some(Self::read_project_text(&dir, STATUS_SUMMARY_NAME)?))
         } else {
-            fs::unlinkat(&self.dir, path, fs::AtFlags::empty()).map_err(io)?;
-            self.dir.sync_all().map_err(io)
+            Ok(None)
         }
     }
 
-    /// Install a complete new declaration with one no-replace directory rename.
+    pub(crate) fn write_status_summary(
+        &self,
+        node_id: Uuid,
+        before: Option<&str>,
+        after: &str,
+    ) -> Result<()> {
+        let dir: File = fs::openat(&self.dir, ".acf", DIR, Mode::empty())
+            .map_err(io)?
+            .into();
+        if Self::exact_entry(&dir, STATUS_SUMMARY_NAME, "summary_conflict")? != before.is_some() {
+            return Err(err(
+                "stale_preview",
+                "Status summary changed; preview again",
+            ));
+        }
+        if let Some(before) = before {
+            let mut file = Self::lock_reviewed_text(&dir, STATUS_SUMMARY_NAME, before)?;
+            self.check_status_directory(&dir, node_id)?;
+            super::replace_text(&mut file, before, after)
+        } else {
+            self.check_status_directory(&dir, node_id)?;
+            Self::install_new(&dir, STATUS_SUMMARY_NAME, after)
+        }
+    }
+
+    fn recovery_dir(&self) -> Result<Option<(File, RestoreTarget)>> {
+        if !Self::exact_entry(&self.dir, ".acf", "node_conflict")? {
+            return Ok(None);
+        }
+        let dir: File = fs::openat(&self.dir, ".acf", DIR, Mode::empty())
+            .map_err(|_| {
+                err(
+                    "node_conflict",
+                    ".acf is not an accessible, ordinary directory",
+                )
+            })?
+            .into();
+        let m = dir.metadata().map_err(io)?;
+        let target = RestoreTarget::ExistingDirectory(format!("{}:{}", m.dev(), m.ino()));
+        Ok(Some((dir, target)))
+    }
+
+    pub(crate) fn missing_declaration_target(&self) -> Result<Option<RestoreTarget>> {
+        let Some((dir, target)) = self.recovery_dir()? else {
+            return Ok(Some(RestoreTarget::NewDirectory));
+        };
+        if Self::exact_entry(&dir, DECLARATION_NAME, "node_conflict")? {
+            return Ok(None);
+        }
+        Ok(Some(target))
+    }
+
+    pub(crate) fn restore_declaration(&self, target: &RestoreTarget, node: &Node) -> Result<()> {
+        let stale = || err("stale_preview", "Recovery target changed; preview again");
+        let directory = self.recovery_dir()?;
+        let root = self.dir.metadata().map_err(io)?;
+        let named =
+            fs::statat(fs::CWD, &self.root, fs::AtFlags::SYMLINK_NOFOLLOW).map_err(|_| stale())?;
+        if named.st_dev != root.dev() || named.st_ino != root.ino() {
+            return Err(stale());
+        }
+        match directory {
+            None if *target == RestoreTarget::NewDirectory => self.install_declaration(node),
+            Some((dir, current)) if current == *target => {
+                if Self::exact_entry(&dir, DECLARATION_NAME, "node_conflict")? {
+                    return Err(stale());
+                }
+                let m = dir.metadata().map_err(io)?;
+                let entry =
+                    fs::statat(&self.dir, ".acf", fs::AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
+                if entry.st_dev != m.dev() || entry.st_ino != m.ino() {
+                    return Err(stale());
+                }
+                Self::install_new(&dir, DECLARATION_NAME, &node.render())
+            }
+            _ => Err(stale()),
+        }
+    }
+
     pub fn init(&self) -> Result<Node> {
         if self.has_acf()? {
             return Err(err("node_conflict", ".acf already exists"));
         }
-        let node = Node {
-            schema_version: 1,
-            node_id: Uuid::new_v4(),
-        };
+        let node = Node::declaration(Uuid::new_v4());
+        self.install_declaration(&node)?;
+        Ok(node)
+    }
+
+    /// Install a complete new declaration with one no-replace directory rename.
+    fn install_declaration(&self, node: &Node) -> Result<()> {
         let stage = format!(".acf-init-{}", Uuid::new_v4());
         fs::mkdirat(&self.dir, stage.as_str(), Mode::from_raw_mode(0o700)).map_err(io)?;
         let d: File = fs::openat(&self.dir, stage.as_str(), DIR, Mode::empty())
@@ -227,13 +365,13 @@ impl Project {
         let outcome = (|| {
             let mut f: File = fs::openat(
                 &d,
-                "node.toml",
+                DECLARATION_NAME,
                 OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW,
                 Mode::from_raw_mode(0o644),
             )
             .map_err(io)?
             .into();
-            write!(f, "schema_version = 1\nnode_id = \"{}\"\n", node.node_id).map_err(io)?;
+            f.write_all(node.render().as_bytes()).map_err(io)?;
             f.sync_all().map_err(io)?;
             d.sync_all().map_err(io)?;
             fs::renameat_with(
@@ -247,11 +385,10 @@ impl Project {
             Ok(())
         })();
         if outcome.is_err() {
-            let _ = fs::unlinkat(&d, "node.toml", fs::AtFlags::empty());
+            let _ = fs::unlinkat(&d, DECLARATION_NAME, fs::AtFlags::empty());
             let _ = fs::unlinkat(&self.dir, stage.as_str(), fs::AtFlags::REMOVEDIR);
         }
         outcome?;
-        self.dir.sync_all().map_err(io)?;
-        Ok(node)
+        self.dir.sync_all().map_err(io)
     }
 }
