@@ -156,13 +156,13 @@ Run from the project root, or pass `--project /path/to/project`. ACF does not si
 
 ```sh
 acf init                   # show setup help; no writes
-acf init --preview --json  # inspect the proposed declaration and grants
-acf init --yes             # create .acf/node.toml and register a local mount
+acf init --preview --json  # inspect the proposed declaration, grants, and instructions
+acf init --yes             # initialize, register a local mount, and install project instructions
 # To apply only a reviewed preview: acf init --apply <token> --yes
 acf status --json          # review the current grants
 ```
 
-`acf init` grants read access to `README.md`, `docs/`, and `.docs/`, even if they do not exist yet. It does not create those paths, scan the directories, or install `AGENTS.md`. Select a specific file in a granted directory with `acf context build --goal "Review the project docs" --path docs/overview.md`. Directory grants cover eligible text files (including subdirectories) on demand; hidden subpaths, credential paths, and links remain excluded. `index` tracks only individually granted files.
+`acf init` grants read access to `README.md`, `docs/`, and `.docs/`, even if they do not exist yet. It does not create those paths or scan the directories. It also installs the managed block in `AGENTS.md`, just like `acf on`, without changing an existing persistence policy. Use `acf init --no-instructions --yes` to leave the instruction file untouched. If applying a reviewed preview with `--no-instructions`, pass the flag both times. Select a specific file in a granted directory with `acf context build --goal "Review the project docs" --path docs/overview.md`. Directory grants cover eligible text files (including subdirectories) on demand; hidden subpaths, credential paths, and links remain excluded. `index` tracks only individually granted files.
 
 To add a grant, keep the grants you still need, including existing `--rule` entries. For example, on a freshly initialized project with `Cargo.toml`:
 
@@ -182,7 +182,7 @@ Use `acf <command> -h` for arguments and `acf capabilities --json` for the opera
 
 ### Install or remove project instructions (optional)
 
-`acf on` installs and `acf off` removes an **English instruction block**, not ACF itself. Neither command attaches or detaches a mount, changes source grants, modifies task history, nor proves that a host loaded the file. No mount is required. Node operations never install the block implicitly.
+`acf init` installs the block by default. To manage it separately, use `acf on` to install or `acf off` to remove the **English instruction block**, not ACF itself. Neither command attaches or detaches a mount, changes source grants, modifies task history, nor proves that a host loaded the file. No mount is required. Node operations never install the block implicitly.
 
 ```sh
 acf on                      # preview installation and ask for confirmation

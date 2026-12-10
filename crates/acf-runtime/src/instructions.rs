@@ -173,6 +173,28 @@ fn inspect(text: &str) -> Result<Option<Managed>> {
     ))
 }
 
+pub(crate) struct InstructionPlan {
+    action: &'static str,
+    path: String,
+    original: Option<String>,
+    after: Option<String>,
+    pub(crate) details: Value,
+    result: Value,
+}
+
+impl InstructionPlan {
+    pub(crate) fn apply(self, app: &App) -> Result<Value> {
+        if self.details["change"] != "unchanged" {
+            app.p.write_instructions(
+                &self.path,
+                self.original.as_deref(),
+                self.after.as_deref(),
+            )?;
+        }
+        Ok(self.result)
+    }
+}
+
 impl App {
     fn host_file(&self) -> Result<(String, Option<String>)> {
         if let Some(path) = self.p.instruction_name()? {
@@ -219,6 +241,18 @@ impl App {
         policy: Option<&str>,
         apply: Option<&str>,
     ) -> Result<Value> {
+        let plan = self.plan_instructions(install, policy)?;
+        if let Some(pre) = self.guard(plan.action, &plan.details, apply)? {
+            return Ok(pre);
+        }
+        plan.apply(self)
+    }
+
+    pub(crate) fn plan_instructions(
+        &self,
+        install: bool,
+        policy: Option<&str>,
+    ) -> Result<InstructionPlan> {
         if policy.is_some_and(|p| !install || !POLICIES.iter().any(|(name, _)| *name == p)) {
             return Err(err("invalid_input", "Unknown instruction policy"));
         }
@@ -286,12 +320,8 @@ impl App {
                 "Result exceeds the instruction file size limit",
             ));
         }
-        let after = if !install && after.is_empty() && created {
-            None
-        } else {
-            Some(after.as_str())
-        };
-        let change = match (original.as_deref(), after) {
+        let after = (install || !after.is_empty() || !created).then_some(after);
+        let change = match (original.as_deref(), after.as_deref()) {
             (a, b) if a == b => "unchanged",
             (None, _) => "create",
             (_, None) => "delete",
@@ -303,15 +333,14 @@ impl App {
             "instructions.remove"
         };
         let details = json!({"path":path,"change":change,"original_sha256":original.as_ref().map(|s| hash(s.as_bytes())),"offset_bytes":start,"before":&text[start..end],"after":replacement,"policy":effective_policy,"customized":customized,"host_filename_notice":(path!="AGENTS.md").then_some("Some hosts require AGENTS.md with that exact spelling.")});
-        if let Some(pre) = self.guard(action, &details, apply)? {
-            return Ok(pre);
-        }
-        if change != "unchanged" {
-            self.p
-                .write_instructions(&path, original.as_deref(), after)?;
-        }
-        Ok(
-            json!({"operation":action,"path":path,"change":change,"applied":true,"state":if customized {"customized"} else if install {"installed"} else {"absent"},"policy":effective_policy}),
-        )
+        let result = json!({"operation":action,"path":path,"change":change,"applied":true,"state":if customized {"customized"} else if install {"installed"} else {"absent"},"policy":effective_policy});
+        Ok(InstructionPlan {
+            action,
+            path,
+            original,
+            after,
+            details,
+            result,
+        })
     }
 }

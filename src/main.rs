@@ -79,15 +79,18 @@ enum Command {
     Status,
     /// Identify project files to consider before granting access.
     Inspect,
-    /// Set up a project with default read grants. Without flags, show setup help.
+    /// Set up a project with default read grants and project instructions.
     #[command(
-        long_about = "Initialize the current project (or --project) and register a local mount.\n\nDefault read grants: README.md, docs/, and .docs/. Files and folders need not exist yet and are not created. Use context build --path to select a file inside a granted folder; ACF does not scan it. Project instructions are separate (acf on).",
+        long_about = "Initialize the current project (or --project), register a local mount, and install project instructions in AGENTS.md (like acf on). Use --no-instructions to leave AGENTS.md untouched. Without confirmation, no changes are made.\n\nDefault read grants: README.md, docs/, and .docs/. Files and folders need not exist yet and are not created. Use context build --path to select a file inside a granted folder; ACF does not scan it.",
         after_help = "Quick setup: acf init --yes\nReview first: acf init --preview --json, then acf init --apply <token> --yes\nReview grants: acf status --json\nAdd a grant: acf node attach --source README.md --source docs/ --source .docs/ --source path/to/file.md --json\n  Attach replaces all grants. Keep all existing --source and --rule entries you still need.\n  Apply the reviewed list by repeating it with --apply <token> --yes. See acf node attach --help."
     )]
     Init {
-        /// Show the proposed declaration and grants without writing.
+        /// Show the proposed declaration, grants, and instruction changes without writing.
         #[arg(long, conflicts_with = "yes")]
         preview: bool,
+        /// Do not install or change project instructions.
+        #[arg(long)]
+        no_instructions: bool,
         #[command(flatten)]
         write: SwitchArgs,
     },
@@ -493,11 +496,11 @@ fn switch_instructions(
     })?;
     app.instructions_change(install, policy, Some(token))
 }
-fn init_project(app: &App, write: SwitchArgs) -> Result<Value> {
-    let mut result = app.init_project(write.apply.as_deref())?;
+fn init_project(app: &App, install_instructions: bool, write: SwitchArgs) -> Result<Value> {
+    let mut result = app.init_project(install_instructions, write.apply.as_deref())?;
     if write.yes && write.apply.is_none() {
         let token = result["preview_token"].as_str().unwrap();
-        result = app.init_project(Some(token))?;
+        result = app.init_project(install_instructions, Some(token))?;
     }
     result["next_steps"] = json!({
         "status": "acf status --json",
@@ -509,7 +512,7 @@ fn init_project(app: &App, write: SwitchArgs) -> Result<Value> {
     Ok(result)
 }
 fn dispatch(cli: Cli) -> Result<Value> {
-    if matches!(&cli.command, Command::Init { preview: false, write } if !write.yes) {
+    if matches!(&cli.command, Command::Init { preview: false, write, .. } if !write.yes) {
         let mut cmd = Cli::command();
         cmd.build();
         let help = cmd
@@ -574,7 +577,11 @@ fn dispatch(cli: Cli) -> Result<Value> {
     match cli.command {
         Command::Status => a.status(),
         Command::Inspect => a.inspect(),
-        Command::Init { write, .. } => init_project(&a, write),
+        Command::Init {
+            no_instructions,
+            write,
+            ..
+        } => init_project(&a, !no_instructions, write),
         Command::Instructions(Instructions::Status) => a.instructions_status(),
         Command::On { policy, switch } => switch_instructions(
             &a,

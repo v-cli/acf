@@ -96,6 +96,7 @@ fn quick_init_help_preview_and_defaults() {
     for hint in [
         "acf init --yes",
         "acf init --preview",
+        "--no-instructions",
         "README.md",
         "docs/",
         ".docs/",
@@ -113,12 +114,19 @@ fn quick_init_help_preview_and_defaults() {
     );
     let preview = s.call(&["init", "--preview"], 0);
     assert_eq!(preview["applied"], false);
+    assert_eq!(preview["details"]["instructions"]["path"], "AGENTS.md");
+    assert_eq!(preview["details"]["instructions"]["change"], "create");
     assert!(!s.project.join(".acf").exists());
+    assert!(!s.project.join("AGENTS.md").exists());
     assert!(!s.dir.path().join("data").exists());
     let token = preview["preview_token"].as_str().unwrap();
     assert_eq!(
         s.call(&["init", "--apply", token], 2)["code"],
         "invalid_arguments"
+    );
+    assert_eq!(
+        s.call(&["init", "--no-instructions", "--apply", token, "--yes"], 3)["code"],
+        "stale_preview"
     );
     let applied = s.call(&["init", "--apply", token, "--yes"], 0);
     assert_eq!(applied["applied"], true);
@@ -138,9 +146,19 @@ fn quick_init_help_preview_and_defaults() {
             .contains("node attach")
     );
     assert!(s.project.join(".acf/node.toml").exists());
-    for path in ["README.md", "docs", ".docs", "AGENTS.md"] {
+    for path in ["README.md", "docs", ".docs"] {
         assert!(!s.project.join(path).exists());
     }
+    assert_eq!(applied["instructions"]["state"], "installed");
+    assert_eq!(
+        fs::read_to_string(s.project.join("AGENTS.md")).unwrap(),
+        preview["details"]["instructions"]["after"]
+            .as_str()
+            .unwrap()
+    );
+    let instructions = s.call(&["instructions", "status"], 0);
+    assert_eq!(instructions["state"], "installed");
+    assert_eq!(instructions["policy"], "read-only");
     assert_eq!(s.call(&["status"], 0)["mount"], applied["mount"]);
     assert_eq!(s.call(&["init", "--yes"], 3)["code"], "mount_conflict");
     assert_eq!(s.call(&["status"], 0)["mount"], applied["mount"]);
@@ -256,6 +274,63 @@ fn quick_init_respects_existing_declarations_and_stale_previews() {
         "unknown = true\n"
     );
     assert!(!other.dir.path().join("data").exists());
+}
+
+#[test]
+fn quick_init_rejects_stale_instruction_preview_and_preserves_existing_content() {
+    let s = Sandbox::new();
+    s.file("AGENTS.md", "Original instructions.\n");
+    let preview = s.call(&["init", "--preview"], 0);
+    assert_eq!(preview["details"]["instructions"]["change"], "edit");
+    let token = preview["preview_token"].as_str().unwrap();
+    let edited = "Edited instructions.\n";
+    s.file("AGENTS.md", edited);
+    assert_eq!(
+        s.call(&["init", "--apply", token, "--yes"], 3)["code"],
+        "stale_preview"
+    );
+    assert!(!s.project.join(".acf").exists());
+    assert!(!s.dir.path().join("data").exists());
+    let applied = s.call(&["init", "--yes"], 0);
+    assert_eq!(applied["instructions"]["change"], "edit");
+    s.call(&["off", "--yes"], 0);
+    assert_eq!(
+        fs::read_to_string(s.project.join("AGENTS.md")).unwrap(),
+        edited
+    );
+    assert_eq!(s.call(&["status"], 0)["mount"], applied["mount"]);
+}
+
+#[test]
+fn quick_init_keeps_existing_instruction_policy() {
+    let s = Sandbox::new();
+    s.call(&["on", "--policy", "private", "--yes"], 0);
+    let applied = s.call(&["init", "--yes"], 0);
+    assert_eq!(applied["instructions"]["change"], "unchanged");
+    assert_eq!(s.call(&["instructions", "status"], 0)["policy"], "private");
+}
+
+#[test]
+fn quick_init_can_skip_conflicting_instructions() {
+    let s = Sandbox::new();
+    let original = "<!-- acf:instructions unknown -->\n";
+    s.file("AGENTS.md", original);
+    assert_eq!(
+        s.call(&["init", "--yes"], 3)["code"],
+        "instructions_conflict"
+    );
+    assert!(!s.project.join(".acf").exists());
+    assert!(!s.dir.path().join("data").exists());
+    let pre = s.call(&["init", "--no-instructions", "--preview"], 0);
+    assert_eq!(pre["details"]["instructions"], Value::Null);
+    let token = pre["preview_token"].as_str().unwrap();
+    let applied = s.call(&["init", "--no-instructions", "--apply", token, "--yes"], 0);
+    assert_eq!(applied["instructions"], Value::Null);
+    assert_eq!(s.call(&["status"], 0)["mount"], applied["mount"]);
+    assert_eq!(
+        fs::read_to_string(s.project.join("AGENTS.md")).unwrap(),
+        original
+    );
 }
 
 #[test]

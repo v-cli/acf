@@ -33,7 +33,7 @@ grep -Fq 'acf doc name --keywords' AGENTS.md
 apply off
 acf inspect | jq -e '.data.source_candidates | length >= 2' >/dev/null
 acf init | jq -e '.data.init_help | contains("acf init --yes")' >/dev/null
-acf init --yes | jq -e '.data.applied and ([.data.mount.grants[].path] == [".docs/","README.md","docs/"])' >/dev/null
+acf init --yes | jq -e '.data.applied and .data.instructions.state == "installed" and ([.data.mount.grants[].path] == [".docs/","README.md","docs/"])' >/dev/null
 apply node attach --source Cargo.toml --source README.md --source docs/ --source .docs/ --rule AGENTS.md
 acf context build --goal build | jq -e '.data.bundle.fragments | any(.source.path == "Cargo.toml")' >/dev/null
 id=$(acf task checkpoint --yes --goal 'check manifest' --source Cargo.toml --next 'review installed artifact' | jq -er '.data.task_id')
@@ -42,6 +42,8 @@ rm -rf -- "$ACF_CACHE_HOME"
 printf '\n# fixture change\n' >> Cargo.toml
 acf task resume "$id" | jq -e '.data.needs_review and .data.source_review[0].state == "changed"' >/dev/null
 apply node detach
+acf instructions status | jq -e '.data.state == "installed"' >/dev/null
+apply off
 cmp "$scratch/agents.before" AGENTS.md
 test -f .acf/node.toml
 printf '%s\n' 'Installed artifact OK: embedded resources, document naming, project instructions, init/attach, context, checkpoint/drift, cache independence, detach.'

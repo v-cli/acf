@@ -171,9 +171,9 @@ impl App {
         }
         Ok(json!({"applied":true,"node":self.p.init()?}))
     }
-    /// Initialize an unregistered project and attach the default read grants.
-    /// A valid declaration without a mount can be reused after an interrupted init.
-    pub fn init_project(&self, apply: Option<&str>) -> Result<Value> {
+    /// Initialize an unregistered project, attach default read grants, and optionally
+    /// install the managed instructions. A declaration left by an interrupted init can be reused.
+    pub fn init_project(&self, install_instructions: bool, apply: Option<&str>) -> Result<Value> {
         let grants = project::grants(&project::DEFAULT_SOURCES.map(String::from), &[])?;
         let prepare = |db: Option<&rusqlite::Connection>| -> Result<_> {
             if self.lookup(db)?.is_some() {
@@ -183,16 +183,20 @@ impl App {
                 ));
             }
             let node = self.p.node()?;
+            let instructions = install_instructions
+                .then(|| self.plan_instructions(true, None))
+                .transpose()?;
             let details = json!({
                 "declaration_path": ".acf/node.toml",
                 "create_declaration": node.is_none(),
                 "existing_declaration": node,
                 "grants": grants,
+                "instructions": instructions.as_ref().map(|plan| &plan.details),
             });
-            Ok((node, details))
+            Ok((node, instructions, details))
         };
         let r = self.registry(false)?;
-        let (_, details) = prepare(r.as_deref())?;
+        let (_, _, details) = prepare(r.as_deref())?;
         if let Some(pre) = self.guard("init", &details, apply)? {
             return Ok(pre);
         }
@@ -201,7 +205,7 @@ impl App {
         let tx = c
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(storage::db)?;
-        let (node, details) = prepare(Some(&tx))?;
+        let (node, instructions, details) = prepare(Some(&tx))?;
         self.guard("init", &details, apply)?;
         let node = match node {
             Some(node) => node,
@@ -221,8 +225,12 @@ impl App {
             grants,
         };
         storage::register(&tx, &self.p, &m)?;
+        // Do not commit a mount if the reviewed instruction change cannot be applied.
+        let instructions = instructions.map(|plan| plan.apply(self)).transpose()?;
         tx.commit().map_err(storage::db)?;
-        Ok(json!({"operation":"init","applied":true,"node":node,"mount":m}))
+        Ok(
+            json!({"operation":"init","applied":true,"node":node,"mount":m,"instructions":instructions}),
+        )
     }
     pub fn attach(
         &self,
