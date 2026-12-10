@@ -171,16 +171,21 @@ pub(super) fn write_backup(base: &Path, name: &str, bytes: &[u8]) -> Result<()> 
     }
     let parent = prepared._dirs.last().unwrap();
     let tmp = format!(".acf-backup-{}", uuid::Uuid::new_v4());
-    let mut file = winfs::temp_file(parent, tmp.as_ref()).map_err(io)?;
+    let mut file = winfs::backup_temp_file(parent, tmp.as_ref())
+        .map_err(|e| io(format!("open backup staging file: {e}")))?;
     let result = (|| {
-        check_file(&file, tmp.as_ref(), &UserSid::get()?)?;
-        file.write_all(bytes).map_err(io)?;
-        file.sync_all().map_err(io)?;
+        // FILE_CREATE created this exact name exclusively; no existing entry,
+        // alias, link or reparse point was opened. Check the inherited ACL.
+        check_acl(&file, &UserSid::get()?, false)?;
+        file.write_all(bytes)
+            .map_err(|e| io(format!("write backup staging file: {e}")))?;
+        file.sync_all()
+            .map_err(|e| io(format!("sync backup staging file: {e}")))?;
         winfs::rename_new(&file, name.as_ref()).map_err(|e| {
             if e.kind() == ErrorKind::AlreadyExists {
                 collision()
             } else {
-                io(e)
+                io(format!("publish backup file: {e}"))
             }
         })
     })();

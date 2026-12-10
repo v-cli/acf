@@ -210,6 +210,19 @@ pub fn temp_file(parent: &File, name: &OsStr) -> io::Result<File> {
     )
 }
 
+// Backup staging also checks file metadata and its ACL before writing data.
+pub fn backup_temp_file(parent: &File, name: &OsStr) -> io::Result<File> {
+    open_child(
+        parent,
+        name,
+        FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | READ_CONTROL | DELETE,
+        FILE_CREATE,
+        FILE_NON_DIRECTORY_FILE,
+        None,
+        0,
+    )
+}
+
 pub fn open_text_exclusive(parent: &File, name: &OsStr, delete: bool) -> io::Result<File> {
     open_child(
         parent,
