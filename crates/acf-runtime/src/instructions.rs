@@ -192,7 +192,7 @@ pub(crate) struct InstructionPlan {
     action: &'static str,
     path: String,
     original: Option<String>,
-    after: Option<String>,
+    after: String,
     pub(crate) details: Value,
     result: Value,
 }
@@ -200,11 +200,8 @@ pub(crate) struct InstructionPlan {
 impl InstructionPlan {
     pub(crate) fn apply(self, app: &App) -> Result<Value> {
         if self.details["change"] != "unchanged" {
-            app.p.write_instructions(
-                &self.path,
-                self.original.as_deref(),
-                self.after.as_deref(),
-            )?;
+            app.p
+                .write_instructions(&self.path, self.original.as_deref(), &self.after)?;
         }
         Ok(self.result)
     }
@@ -341,12 +338,12 @@ impl App {
                 "Result exceeds the instruction file size limit",
             ));
         }
-        let after = (install || !after.is_empty() || !created).then_some(after);
-        let change = match (original.as_deref(), after.as_deref()) {
-            (a, b) if a == b => "unchanged",
-            (None, _) => "create",
-            (_, None) => "delete",
-            _ => "edit",
+        // Removal never deletes the host file, even if no bytes remain.
+        let change = match original.as_deref() {
+            None if install => "create",
+            None => "unchanged",
+            Some(before) if before == after => "unchanged",
+            Some(_) => "edit",
         };
         let action = if install {
             "instructions.install"

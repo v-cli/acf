@@ -18,15 +18,15 @@ members = ["crates/acf-core", "crates/acf-runtime"]
 resolver = "2"
 
 [workspace.package]
-version = "0.1.0-alpha.10"
+version = "0.1.0-alpha.11"
 edition = "2024"
 license = "Apache-2.0"
 authors = ["v-cli"]
 repository = "https://github.com/v-cli/ACF"
 
 [workspace.dependencies]
-acf-core = { path = "crates/acf-core", version = "0.1.0-alpha.10" }
-acf-runtime = { path = "crates/acf-runtime", version = "0.1.0-alpha.10" }
+acf-core = { path = "crates/acf-core", version = "0.1.0-alpha.11" }
+acf-runtime = { path = "crates/acf-runtime", version = "0.1.0-alpha.11" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 chrono = "0.4"

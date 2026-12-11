@@ -223,11 +223,11 @@ pub fn backup_temp_file(parent: &File, name: &OsStr) -> io::Result<File> {
     )
 }
 
-pub fn open_text_exclusive(parent: &File, name: &OsStr, delete: bool) -> io::Result<File> {
+pub fn open_text_exclusive(parent: &File, name: &OsStr) -> io::Result<File> {
     open_child(
         parent,
         name,
-        FILE_GENERIC_READ | FILE_GENERIC_WRITE | if delete { DELETE } else { 0 },
+        FILE_GENERIC_READ | FILE_GENERIC_WRITE,
         FILE_OPEN,
         FILE_NON_DIRECTORY_FILE,
         None,

@@ -1437,12 +1437,45 @@ fn instructions_preview_scope_and_lifecycle() {
         assert_eq!(status()["policy"], policy);
         assert_eq!(s.apply(&["on"])["change"], "unchanged");
     }
-    assert_eq!(s.apply(&["instructions", "remove"])["change"], "delete");
-    assert!(!path.exists());
+    assert_eq!(s.apply(&["instructions", "remove"])["change"], "edit");
+    assert!(fs::read(&path).unwrap().is_empty());
+    assert_eq!(status()["exists"], true);
+    assert_eq!(status()["state"], "absent");
     assert_eq!(s.apply(&["off"])["change"], "unchanged");
     assert!(!s.project.join(".acf").exists());
     assert!(!s.dir.path().join("data").exists());
     assert!(!s.dir.path().join("cache").exists());
+}
+
+#[test]
+fn off_keeps_a_file_created_by_on_and_does_not_create_a_missing_file() {
+    let s = Sandbox::new();
+    let path = s.project.join("AGENTS.md");
+    assert_eq!(s.call(&["off", "--yes"], 0)["change"], "unchanged");
+    assert!(!path.exists());
+
+    assert_eq!(s.call(&["on", "--yes"], 0)["change"], "create");
+    let before = fs::read_to_string(&path).unwrap();
+    let preview = s.call(&["off"], 0);
+    assert_eq!(preview["applied"], false);
+    assert_eq!(preview["details"]["change"], "edit");
+    assert_eq!(preview["details"]["before"], before);
+    assert_eq!(preview["details"]["after"], "");
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    let token = preview["preview_token"].as_str().unwrap();
+    let applied = s.call(&["off", "--apply", token, "--yes"], 0);
+    assert_eq!(applied["change"], "edit");
+    assert_eq!(applied["state"], "absent");
+    assert!(fs::read(&path).unwrap().is_empty());
+
+    assert_eq!(s.call(&["on", "--yes"], 0)["change"], "edit");
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .starts_with("<!-- acf:instructions v7 existing -->")
+    );
+    assert_eq!(s.call(&["off", "--yes"], 0)["change"], "edit");
+    assert!(fs::read(&path).unwrap().is_empty());
 }
 
 #[test]
@@ -1571,8 +1604,8 @@ fn legacy_instructions_can_be_removed_or_upgraded_without_changing_scope() {
         let status = || s.call(&["instructions", "status"], 0);
         assert_eq!(status()["state"], "installed");
         assert_eq!(status()["block_version"], version);
-        assert_eq!(s.apply(&["off"])["change"], "delete");
-        assert!(!path.exists());
+        assert_eq!(s.apply(&["off"])["change"], "edit");
+        assert!(fs::read(&path).unwrap().is_empty());
 
         let user_rules = "# Project rules\r\nKeep these bytes";
         let original = legacy.replace('\n', "\r\n") + user_rules;
@@ -1612,6 +1645,7 @@ fn legacy_instructions_can_be_removed_or_upgraded_without_changing_scope() {
 fn instructions_preserve_existing_bytes_and_new_user_content() {
     for original in [
         "",
+        "---\ntitle: \"ACF project instructions\"\nkind: instructions\nsummary: \"Project workflow, approval boundaries, and Markdown conventions for agents.\"\n---\n",
         "\u{feff}---\r\ntitle: Example\r\n---\r\n# 手写\r\nNo final newline",
         "# Project rules\nAsk before publishing.\n",
     ] {

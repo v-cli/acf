@@ -179,22 +179,17 @@ impl Project {
         &self,
         path: &str,
         before: Option<&str>,
-        after: Option<&str>,
+        after: &str,
     ) -> Result<()> {
         let stale = || err("stale_preview", "Instruction file changed; preview again");
         if self.instruction_name()?.as_deref() != before.map(|_| path) {
             return Err(stale());
         }
         let Some(before) = before else {
-            return Self::install_new(&self.dir, path, after.unwrap());
+            return Self::install_new(&self.dir, path, after);
         };
         let mut file = Self::lock_reviewed_text(&self.dir, path, before)?;
-        if let Some(after) = after {
-            super::replace_text(&mut file, before, after)
-        } else {
-            fs::unlinkat(&self.dir, path, fs::AtFlags::empty()).map_err(io)?;
-            self.dir.sync_all().map_err(io)
-        }
+        super::replace_text(&mut file, before, after)
     }
 
     fn lock_reviewed_text(dir: &File, path: &str, before: &str) -> Result<File> {

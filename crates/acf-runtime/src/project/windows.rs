@@ -177,7 +177,7 @@ impl Project {
         }
         let knowledge = open_dir(&acf, "knowledge")?;
         let parent = open_dir(&knowledge, folder)?;
-        let mut file = winfs::open_text_exclusive(&parent, name.as_ref(), false).map_err(io)?;
+        let mut file = winfs::open_text_exclusive(&parent, name.as_ref()).map_err(io)?;
         check_text_file(&file)?;
         let actual = long_name(&file, name.as_ref()).map_err(io)?;
         validate_path(&format!(
@@ -284,13 +284,12 @@ impl Project {
         &self,
         name: &str,
         before: Option<&str>,
-        after: Option<&str>,
+        after: &str,
     ) -> Result<()> {
         let Some(before) = before else {
-            return Self::install_new(self.dir(), name, after.unwrap());
+            return Self::install_new(self.dir(), name, after);
         };
-        let mut file =
-            winfs::open_text_exclusive(self.dir(), name.as_ref(), after.is_none()).map_err(io)?;
+        let mut file = winfs::open_text_exclusive(self.dir(), name.as_ref()).map_err(io)?;
         check_text_file(&file)?;
         if long_name(&file, name.as_ref()).map_err(io)? != std::ffi::OsStr::new(name)
             || read_text(&file)? != before
@@ -300,11 +299,7 @@ impl Project {
                 "Instruction file changed; preview again",
             ));
         }
-        if let Some(after) = after {
-            super::replace_text(&mut file, before, after)
-        } else {
-            winfs::delete_file(&file).map_err(io)
-        }
+        super::replace_text(&mut file, before, after)
     }
 
     // Keep both handles alive until apply finishes; the declaration cannot be
@@ -376,7 +371,7 @@ impl Project {
         let (dir, _node) = self.status_directory(node_id)?;
         if let Some(before) = before {
             let name = STATUS_SUMMARY_NAME.as_ref();
-            let mut file = winfs::open_text_exclusive(&dir, name, false).map_err(io)?;
+            let mut file = winfs::open_text_exclusive(&dir, name).map_err(io)?;
             Self::check_status_summary(&file)?;
             if read_text(&file)? != before {
                 return Err(err(
