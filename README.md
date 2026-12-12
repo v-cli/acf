@@ -183,6 +183,14 @@ Review the replacement list, then repeat the command with `--apply <token> --yes
 
 Use `acf <command> -h` for arguments and `acf capabilities --json` for the operations supported by your binary. An agent can use the same CLI; `acf resource skill` shows the bundled instructions without installing a global hook.
 
+### Diagnose a directory identity conflict
+
+For `directory_identity_changed`, inspect `data.mount.identity_checks` in `acf status --explain --json`. Linux compares `device_match` and `inode_match` for legacy registrations; Windows compares `volume_match` and `file_index_match`. `node_id_match` compares the declared node with the registration independently. `null` means unavailable or not applicable, including numeric components of an opaque fingerprint. These checks do not reveal stored identifiers or grant access.
+
+Linux can assign Btrfs a different device number after reboot. For **new** registrations, when the pinned directory provides filesystem and subvolume UUIDs, tree ID, inode and creation time, ACF stores a versioned fingerprint of those values instead of the transient device number. Otherwise it uses the existing device/inode format. A stored fingerprint must match exactly; if it cannot be read or differs, access stays blocked. Runtime file checks still use device and inode. Older binaries cannot recognize fingerprint registrations and will report a conflict.
+
+Existing registrations are not rewritten. A changed device number with matching inode and node ID is consistent with a remount, but cannot prove that the directory is the original. Verify the original working copy and filesystem history. Do not reset, reattach, edit the registry or restore an already-present declaration to bypass the conflict.
+
 ### Recover a missing project declaration
 
 If `.acf/node.toml` was deleted, run `acf status --explain` from the original working copy. If recovery is available, review the proposed declaration (`data.details.after`) before confirming:
@@ -236,9 +244,9 @@ If the file changes after the preview, ACF will not silently overwrite it. The l
 
 By default a new install authorizes **no persistence**. Choose a standing instruction explicitly with `acf on --policy private` (checkpoints and private candidates) or `--policy shared` (also reviewed, evidence-backed project candidate notes). Use the same `--policy` when applying a token. Repeat installation without a policy to retain the current choice; pass `--policy read-only` to withdraw standing write authorization. These are agent instructions, not access controls. Project approvals, explicit user restrictions and runtime checks still apply. Detailed procedures are bundled in `acf resource skill --json`.
 
-ACF creates `AGENTS.md` if absent, or uses the existing case spelling (for example `agents.md`; not all hosts recognize it). Ambiguous filenames are rejected. It inserts a versioned block before the body, after any UTF-8 BOM and YAML front matter, without reformatting other bytes. You can edit the text between the markers directly. Status reports a valid edited v4–v7 block as `customized`, and running `acf on` again preserves your edits. To change the policy or remove a customized block, edit the file directly; ACF will not overwrite or delete your text. Malformed markers and edited legacy blocks require manual review (`modified`). `acf off` never deletes `AGENTS.md`. It removes only the intact ACF block and any unchanged ACF-generated front matter, preserving all other bytes. If nothing remains, the file is kept empty; if it was already absent, it stays absent. Only bounded (128 KiB), single-link regular UTF-8 text files are supported. Edits to existing files are in place, not crash-atomic; Linux locks are advisory. Avoid simultaneous edits during apply.
+ACF creates `AGENTS.md` if absent, or uses the existing case spelling (for example `agents.md`; not all hosts recognize it). Ambiguous filenames are rejected. It inserts a versioned block before the body, after any UTF-8 BOM and YAML front matter, without reformatting other bytes. You can edit the text between the markers directly. Status reports a valid edited v4–v8 block as `customized`, and running `acf on` again preserves your edits. To change the policy or remove a customized block, edit the file directly; ACF will not overwrite or delete your text. Malformed markers and edited legacy blocks require manual review (`modified`). `acf off` never deletes `AGENTS.md`. It removes only the intact ACF block and any unchanged ACF-generated front matter, preserving all other bytes. If nothing remains, the file is kept empty; if it was already absent, it stays absent. Only bounded (128 KiB), single-link regular UTF-8 text files are supported. Edits to existing files are in place, not crash-atomic; Linux locks are advisory. Avoid simultaneous edits during apply.
 
-Installing the binary alone does not change project behavior. The host must load `AGENTS.md` for the agent to see the naming, document metadata and endnote rules. Preview and apply `acf on` again to upgrade an intact v1–v6 block to v7 while retaining its persistence policy. If the block is customized, add the rule manually to preserve your edits. New `AGENTS.md` files start with YAML front matter; existing front matter is preserved. The v7 marker omits the digest and the default `read-only` label; approval for persisting records is separate from editing the file. `acf instructions status --json` reports `block_version`.
+Installing the binary alone does not change project behavior. The host must load `AGENTS.md` for the agent to see the naming, metadata, document structure and endnote rules. Preview and apply `acf on` again to upgrade an intact v1–v7 block to v8 while retaining its persistence policy. If the block is customized, add the rule manually to preserve your edits. New `AGENTS.md` files start with YAML front matter; existing front matter is preserved. The v8 marker omits the digest and the default `read-only` label; approval for persisting records is separate from editing the file. `acf instructions status --json` reports `block_version`.
 
 The endnote rule, introduced in v6, asks the agent to add a separate endnote section to **every task's final reply**, including read-only tasks. It covers only this task's actual changes under `.acf/` or to files covered by the active source grants (individually granted files, granted directories, and eligible files within them). Use a link to each changed path where the host supports it, otherwise use a code-formatted path. A reply with changes might end like this:
 
@@ -277,6 +285,14 @@ next_priority: "Verify the upgrade preserves customized instructions."
 ```
 
 Replace the starter `kind` rather than duplicating it. Add only known, useful values; update progress metadata when the work changes, while keeping `created_at` and unrelated metadata intact. Reports and decisions can use different fields. This does not change `acf doc name --json` or the schemas of ACF-managed records.
+
+### Markdown structure and links
+
+For ordinary documents under `docs/` and `.docs/`, review structure when creating or substantially expanding a document. Length is a reason to review, not a fixed limit. Ask whether a section answers its own question or changes independently of the rest. Reuse existing topic documents before creating new ones.
+
+For example, a roadmap can summarize milestones and link to a frequently updated test plan rather than copying its checklist. Keep the roadmap as the stable entry point, use relative Markdown links in both directions, and check existing section links after moving material. Give each new document its own name and metadata. Avoid numbered fragments: a long procedure that readers follow from start to finish may work better as one file with a contents list.
+
+This is agent guidance, not a CLI check or automatic rewrite. Respect single-file deliverables, generator constraints and write scope. It does not change `acf doc name`, managed notes or exports.
 
 ### Front matter in ACF-generated Markdown
 

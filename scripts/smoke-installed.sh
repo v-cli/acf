@@ -25,8 +25,9 @@ jq -e '.ok == false and .error.code == "invalid_arguments"' "$scratch/refused" >
 for name in skill fact decision experience procedure task run report; do acf resource "$name" | jq -e '.data.content | length > 0' >/dev/null; done
 acf doc name --keywords NameRules --created-date 20261114 | jq -e '.data.filename == "79738885-NameRules-20261114.md"' >/dev/null
 apply on
-acf instructions status | jq -e '.data.block_version == "v7"' >/dev/null
-tr -d '\r' < AGENTS.md | grep -Fx '<!-- acf:instructions v7 existing -->' >/dev/null
+acf instructions status | jq -e '.data.block_version == "v8"' >/dev/null
+tr -d '\r' < AGENTS.md | grep -Fx '<!-- acf:instructions v8 existing -->' >/dev/null
+tr -d '\r' < AGENTS.md | grep -Fx '### Markdown structure and links' >/dev/null
 grep -Fq '### New Markdown filenames' AGENTS.md
 grep -Fq '99999999 - YYYYMMDD' AGENTS.md
 grep -Fq 'acf doc name --keywords' AGENTS.md

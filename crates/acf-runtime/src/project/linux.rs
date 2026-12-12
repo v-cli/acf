@@ -18,6 +18,7 @@ pub struct Project {
     pub root: PathBuf,
     dir: File,
     pub identity: String,
+    pub persistent_identity: Option<String>,
 }
 impl Project {
     pub fn open(path: &Path) -> Result<Self> {
@@ -29,6 +30,7 @@ impl Project {
         let m = dir.metadata().map_err(io)?;
         Ok(Self {
             root,
+            persistent_identity: super::btrfs::identity(&dir),
             dir,
             identity: format!("{}:{}", m.dev(), m.ino()),
         })

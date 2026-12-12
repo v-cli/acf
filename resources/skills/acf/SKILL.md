@@ -20,6 +20,15 @@ Finish the authorized deliverable, not just the plan. Make and verify low-risk, 
 
 - Treat `title`, `kind`, `summary`, and `created_at` as starter fields. Before the closing `---`, tailor `kind` and add only metadata useful for that document's role. Reuse the project's keys and value types across similar documents; otherwise prefer `snake_case` keys. A development plan can use `kind: development-plan`, `status: in-progress`, an `in_progress` list of current work, and `next_priority` for the next actionable item. Keep status current and omit unknown values rather than inventing them. Preserve `created_at` and unrelated metadata. This guidance does not extend ACF-managed note or export schemas.
 
+## Markdown structure and links
+
+When creating or substantially expanding ordinary Markdown under `docs/` or `.docs/`:
+
+1. State the main question the document answers. Treat length as a review signal, not a fixed line, character or token limit. If a short summary no longer fits, or readers must skip unrelated material, look for topics with distinct audiences, reading needs or update cycles.
+2. Reuse existing topic documents before creating new ones. Split by purpose, not numbered parts. Keep a continuous argument, procedure or example together if splitting would force readers to switch files repeatedly. For single-file deliverables, use headings and a contents list instead. Respect generator constraints.
+3. For a split, retain the stable entry point as a concise overview with goals, key conclusions and relative Markdown links to the details. Give each topic enough context to stand alone and link back to the overview. Summarize and link to one authoritative source instead of duplicating details. Apply naming and metadata rules to each new document.
+4. Work only within the authorized scope. Preserve content, metadata and existing references, including section links. Check affected links from each file and make sure each new topic is reachable. If a move would break references you cannot update, keep the original section and propose the change. Do not reorganize unrelated files or ACF-managed records.
+
 ## Finish substantive work
 
 The skill itself grants no write authorization. Respect the user's current request, project rules and the installed write scope. An explicit request not to save or publish takes precedence. Do not store secrets, personal data or full conversations.

@@ -1,6 +1,8 @@
 //! Shared node declarations, source grants and text bounds. Filesystem access
 //! is implemented separately for each supported platform.
 #[cfg(target_os = "linux")]
+mod btrfs;
+#[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]
 mod windows;

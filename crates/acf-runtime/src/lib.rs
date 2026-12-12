@@ -82,13 +82,17 @@ impl App {
         apply: Option<&str>,
         issued: i64,
     ) -> Result<Option<Value>> {
+        #[cfg(target_os = "linux")]
+        let guard_identity = (&self.p.identity, &self.p.persistent_identity);
+        #[cfg(windows)]
+        let guard_identity = &self.p.identity;
         let digest = hash(
             json!([
                 "acf.plan.v1",
                 issued,
                 action,
                 self.p.root,
-                self.p.identity,
+                guard_identity,
                 self.paths.data,
                 details
             ])

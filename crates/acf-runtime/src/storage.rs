@@ -379,12 +379,55 @@ pub fn mount(c: &SqlConnection, p: &Project) -> Result<Option<Mount>> {
             grants: serde_json::from_str(&g).map_err(io)?,
             #[cfg(windows)]
             identity: normalize_windows_identity(identity),
-            #[cfg(not(windows))]
-            identity,
+            // Normalize only an exact persistent match to the live descriptor's
+            // dev:ino. Legacy rows still require exact dev:ino equality.
+            #[cfg(target_os = "linux")]
+            identity: if p.persistent_identity.as_ref() == Some(&identity) {
+                p.identity.clone()
+            } else {
+                identity
+            },
         })
     })
     .transpose()
 }
+#[cfg(target_os = "linux")]
+#[test]
+fn persistent_registration_survives_renumbering_without_relaxing_old_rows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut p = Project::open(tmp.path()).unwrap();
+    let c = SqlConnection::open_in_memory().unwrap();
+    c.execute_batch(REGISTRY).unwrap();
+    let original = Mount {
+        scope: Scope {
+            node_id: Uuid::new_v4(),
+            mount_id: Uuid::new_v4(),
+        },
+        external: false,
+        active: true,
+        grants: vec![],
+        identity: "58:719197".into(),
+    };
+    p.identity = original.identity.clone();
+    p.persistent_identity = Some("btrfs:v1:original".into());
+    register(&c, &p, &original).unwrap();
+    let matches = |p: &Project| mount(&c, p).unwrap().unwrap().identity == p.identity;
+    p.identity = "59:719197".into();
+    assert!(matches(&p));
+    p.identity = original.identity.clone();
+    p.persistent_identity = None;
+    assert!(!matches(&p));
+    p.persistent_identity = Some("btrfs:v1:snapshot".into());
+    assert!(!matches(&p));
+    c.execute("DELETE FROM mounts", []).unwrap();
+    p.persistent_identity = None;
+    register(&c, &p, &original).unwrap();
+    p.persistent_identity = Some("btrfs:v1:original".into());
+    assert!(matches(&p));
+    p.identity = "59:719197".into();
+    assert!(!matches(&p));
+}
+
 #[cfg(windows)]
 #[test]
 fn registry_reads_legacy_identity_without_rewriting_it() {
@@ -435,7 +478,17 @@ fn registry_reads_legacy_identity_without_rewriting_it() {
 }
 
 pub fn register(c: &SqlConnection, p: &Project, m: &Mount) -> Result<()> {
-    c.execute("INSERT INTO mounts VALUES (?1,?2,?3,?4,?5,1,?6) ON CONFLICT(path) DO UPDATE SET active=1, grants=excluded.grants",params![p.root.to_str(),p.identity,m.scope.node_id.to_string(),m.scope.mount_id.to_string(),m.external,serde_json::to_string(&m.grants).map_err(io)?]).map_err(db)?;
+    #[cfg(target_os = "linux")]
+    let identity = p.persistent_identity.as_ref().unwrap_or(&p.identity);
+    #[cfg(windows)]
+    let identity = &p.identity;
+    c.execute(
+        "INSERT INTO mounts VALUES (?1,?2,?3,?4,?5,1,?6) ON CONFLICT(path) DO UPDATE SET active=1, grants=excluded.grants",
+        params![
+            p.root.to_str(), identity, m.scope.node_id.to_string(),
+            m.scope.mount_id.to_string(), m.external, serde_json::to_string(&m.grants).map_err(io)?
+        ],
+    ).map_err(db)?;
     Ok(())
 }
 pub fn save(

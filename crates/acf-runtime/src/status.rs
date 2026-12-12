@@ -3,6 +3,44 @@
 use crate::{App, Mount, project::Node};
 use serde_json::{Value, json};
 
+// Diagnostic only: matching individual components never authorizes a mount.
+fn identity_checks(registered: &str, current: &str, node_match: Option<bool>) -> Value {
+    fn parts(id: &str) -> Option<(u64, u64)> {
+        let (a, b) = id.split_once(':')?;
+        let pair = (a.parse().ok()?, b.parse().ok()?);
+        (format!("{}:{}", pair.0, pair.1) == id).then_some(pair)
+    }
+    let ids = parts(registered).zip(parts(current));
+    #[cfg(target_os = "linux")]
+    let keys = ("device_match", "inode_match");
+    #[cfg(windows)]
+    let keys = ("volume_match", "file_index_match");
+    json!({
+        (keys.0): ids.map(|((a, _), (b, _))| a == b),
+        (keys.1): ids.map(|((_, a), (_, b))| a == b),
+        "node_id_match": node_match,
+    })
+}
+
+#[test]
+fn component_checks_are_strict_and_redacted() {
+    let checks = identity_checks("58:719197", "59:719197", Some(true));
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        checks,
+        json!({"device_match":false,"inode_match":true,"node_id_match":true})
+    );
+    #[cfg(windows)]
+    assert_eq!(
+        checks,
+        json!({"volume_match":false,"file_index_match":true,"node_id_match":true})
+    );
+    for invalid in ["old", "58:1:2", "058:1", "btrfs:v1:opaque"] {
+        let unknown = identity_checks(invalid, "59:1", None);
+        assert!(unknown.as_object().unwrap().values().all(Value::is_null));
+    }
+}
+
 impl App {
     pub(crate) fn mount_mismatch(
         &self,
@@ -72,7 +110,28 @@ impl App {
                         "directory_identity_changed" => "The directory no longer matches the local registration. Verify the original working copy; do not reset or reattach to bypass the conflict.",
                         _ => "The declaration does not match the local registration or cannot be checked. Review the original working copy and declaration before making changes.",
                     });
-                    json!({"state":"conflict","reason":reason})
+                    let mut conflict = json!({"state":"conflict","reason":reason});
+                    if reason == "directory_identity_changed" {
+                        let node_match = node
+                            .as_ref()
+                            .ok()
+                            .and_then(Option::as_ref)
+                            .filter(|_| !m.external)
+                            .map(|n| n.node_id == m.scope.node_id);
+                        let checks = identity_checks(&m.identity, &self.p.identity, node_match);
+                        #[cfg(target_os = "linux")]
+                        if m.identity.starts_with("btrfs:v1:") {
+                            next.push(if self.p.persistent_identity.is_none() {
+                                "The registered Btrfs fingerprint cannot be checked here. Verify the original filesystem and subvolume."
+                            } else {
+                                "The registered Btrfs fingerprint differs. Check for a replaced directory or a different filesystem or subvolume."
+                            });
+                        } else if checks["device_match"] == false && checks["inode_match"] == true {
+                            next.push("The device number changed while the inode matches. This can happen after a remount. Matching inode and node IDs alone cannot establish continuity for a legacy registration.");
+                        }
+                        conflict["identity_checks"] = checks;
+                    }
+                    conflict
                 } else {
                     let mode = if m.external { "external" } else { "declared" };
                     if m.active {

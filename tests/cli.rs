@@ -203,10 +203,20 @@ fn status_explain_reports_conflicts_without_grants_or_private_state() {
     s.file(".acf/node.toml", &original);
     let report = explain();
     assert_eq!(legacy()["code"], "mount_conflict");
+    let mount = &report["mount"];
+    assert_eq!(mount["state"], "conflict");
+    assert_eq!(mount["reason"], "directory_identity_changed");
+    assert_eq!(mount["identity_checks"]["node_id_match"], true);
+    assert!(mount.get("grants").is_none());
+    assert!(!report.to_string().contains("PRIVATE_TASK"));
+    assert!(!report.to_string().contains(task_id));
+    s.file(".acf/node.toml", &wrong_id);
     assert_eq!(
-        report["mount"],
-        serde_json::json!({"state":"conflict","reason":"directory_identity_changed"})
+        explain()["mount"]["identity_checks"]["node_id_match"],
+        false
     );
+    s.file(".acf/node.toml", "invalid declaration");
+    assert!(explain()["mount"]["identity_checks"]["node_id_match"].is_null());
 }
 
 #[test]
@@ -1079,7 +1089,7 @@ fn quick_init_help_preview_and_defaults() {
     );
     let instructions = s.call(&["instructions", "status"], 0);
     assert_eq!(instructions["state"], "installed");
-    assert_eq!(instructions["block_version"], "v7");
+    assert_eq!(instructions["block_version"], "v8");
     assert_eq!(instructions["policy"], "read-only");
     assert_eq!(s.call(&["status"], 0)["mount"], applied["mount"]);
     assert_eq!(s.call(&["init", "--yes"], 3)["code"], "mount_conflict");
@@ -1376,7 +1386,7 @@ fn instructions_preview_scope_and_lifecycle() {
         block
             .starts_with("---\ntitle: \"ACF project instructions\"\nkind: instructions\nsummary: ")
     );
-    assert!(block.contains("\n---\n<!-- acf:instructions v7 created -->\n"));
+    assert!(block.contains("\n---\n<!-- acf:instructions v8 created -->\n"));
     assert_eq!(preview["details"]["after"], block);
     for rule in [
         "### New Markdown filenames",
@@ -1425,13 +1435,30 @@ fn instructions_preview_scope_and_lifecycle() {
         assert!(block.contains(rule), "missing endnote rule: {rule}");
     }
     assert_eq!(status()["policy"], "read-only");
-    assert_eq!(status()["block_version"], "v7");
+    assert_eq!(status()["block_version"], "v8");
     let skill = s.call(&["resource", "skill"], 0);
     let skill = skill["content"].as_str().unwrap();
     assert!(skill.contains("`docs/` or `.docs/`"));
     assert!(skill.contains("acf doc name --keywords"));
     assert!(skill.contains("`next_priority`"));
     assert!(skill.contains("## ACF change endnotes"));
+    for source in [block.as_str(), skill] {
+        let (_, structure) = source
+            .split_once("## Markdown structure and links")
+            .unwrap();
+        for rule in [
+            "not a fixed line, character or token limit",
+            "Reuse existing topic documents",
+            "not numbered parts",
+            "single-file",
+            "relative Markdown links",
+            "back to the overview",
+            "one authoritative source",
+            "unrelated files or ACF-managed records",
+        ] {
+            assert!(structure.contains(rule), "missing structure rule: {rule}");
+        }
+    }
     for policy in ["private", "shared"] {
         s.apply(&["on", "--policy", policy]);
         assert_eq!(status()["policy"], policy);
@@ -1472,7 +1499,7 @@ fn off_keeps_a_file_created_by_on_and_does_not_create_a_missing_file() {
     assert!(
         fs::read_to_string(&path)
             .unwrap()
-            .starts_with("<!-- acf:instructions v7 existing -->")
+            .starts_with("<!-- acf:instructions v8 existing -->")
     );
     assert_eq!(s.call(&["off", "--yes"], 0)["change"], "edit");
     assert!(fs::read(&path).unwrap().is_empty());
@@ -1581,6 +1608,14 @@ fn legacy_instructions_can_be_removed_or_upgraded_without_changing_scope() {
                 .replace("\r\n", "\n")
         ),
     );
+    let v7 = v6.replacen("v6 created", "v7 created", 1).replace(
+        "\n### ACF change endnotes",
+        &format!(
+            "{}\n### ACF change endnotes",
+            include_str!("../crates/acf-runtime/src/instructions-document-metadata.md")
+                .replace("\r\n", "\n")
+        ),
+    );
     for (version, policy, legacy) in [
         (
             "v1",
@@ -1596,6 +1631,7 @@ fn legacy_instructions_can_be_removed_or_upgraded_without_changing_scope() {
         ("v4", "private", v4.as_str()),
         ("v5", "private", v5.as_str()),
         ("v6", "private", v6.as_str()),
+        ("v7", "private", v7.as_str()),
     ] {
         let s = Sandbox::new();
         let legacy = legacy.replace("\r\n", "\n");
@@ -1616,10 +1652,11 @@ fn legacy_instructions_can_be_removed_or_upgraded_without_changing_scope() {
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
         let token = preview["preview_token"].as_str().unwrap();
         s.call(&["on", "--apply", token, "--yes"], 0);
-        assert_eq!(status()["block_version"], "v7");
+        assert_eq!(status()["block_version"], "v8");
         assert_eq!(status()["policy"], policy);
         let upgraded = fs::read_to_string(&path).unwrap();
         assert!(upgraded.contains("### New Markdown filenames"));
+        assert!(upgraded.contains("### Markdown structure and links"));
         assert!(upgraded.contains("### ACF change endnotes"));
         assert!(upgraded.ends_with(user_rules));
         assert!(!upgraded.replace("\r\n", "").contains('\n'));
@@ -1628,17 +1665,19 @@ fn legacy_instructions_can_be_removed_or_upgraded_without_changing_scope() {
         assert_eq!(fs::read_to_string(path).unwrap(), user_rules);
     }
 
-    let s = Sandbox::new();
-    let customized = v6.replace("Plans, passing tests", "Our plans, passing tests");
-    s.file("AGENTS.md", &customized);
-    let status = s.call(&["instructions", "status"], 0);
-    assert_eq!(status["block_version"], "v6");
-    assert_eq!(status["state"], "customized");
-    assert_eq!(s.apply(&["on"])["change"], "unchanged");
-    assert_eq!(
-        fs::read_to_string(s.project.join("AGENTS.md")).unwrap(),
-        customized
-    );
+    for (version, legacy) in [("v6", v6), ("v7", v7)] {
+        let s = Sandbox::new();
+        let customized = legacy.replace("Plans, passing tests", "Our plans, passing tests");
+        s.file("AGENTS.md", &customized);
+        let status = s.call(&["instructions", "status"], 0);
+        assert_eq!(status["block_version"], version);
+        assert_eq!(status["state"], "customized");
+        assert_eq!(s.apply(&["on"])["change"], "unchanged");
+        assert_eq!(
+            fs::read_to_string(s.project.join("AGENTS.md")).unwrap(),
+            customized
+        );
+    }
 }
 
 #[test]
