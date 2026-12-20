@@ -20,7 +20,14 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Verify release tag and commit signatures
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          ACF_RELEASE_SIGNING_KEY: ${{ vars.ACF_RELEASE_SIGNING_KEY }}
+        run: bash scripts/verify_release_git.sh "$GITHUB_REF" refs/remotes/origin/main
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - id: check
         env:
