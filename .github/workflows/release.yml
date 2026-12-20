@@ -20,6 +20,9 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          # A tag event's SHA is the commit. Check it out directly so checkout
+          # does not replace the fetched annotated tag with that commit ref.
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Verify release tag and commit signatures
