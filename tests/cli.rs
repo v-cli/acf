@@ -1089,7 +1089,7 @@ fn quick_init_help_preview_and_defaults() {
     );
     let instructions = s.call(&["instructions", "status"], 0);
     assert_eq!(instructions["state"], "installed");
-    assert_eq!(instructions["block_version"], "v8");
+    assert_eq!(instructions["block_version"], "v9");
     assert_eq!(instructions["policy"], "read-only");
     assert_eq!(s.call(&["status"], 0)["mount"], applied["mount"]);
     assert_eq!(s.call(&["init", "--yes"], 3)["code"], "mount_conflict");
@@ -1386,20 +1386,22 @@ fn instructions_preview_scope_and_lifecycle() {
         block
             .starts_with("---\ntitle: \"ACF project instructions\"\nkind: instructions\nsummary: ")
     );
-    assert!(block.contains("\n---\n<!-- acf:instructions v8 created -->\n"));
+    assert!(block.contains("\n---\n<!-- acf:instructions v9 created -->\n"));
     assert_eq!(preview["details"]["after"], block);
     for rule in [
         "### New Markdown filenames",
         "`docs/` or `.docs/`",
         "`.acf/knowledge/`",
-        "<reverse-date>-<PascalCaseKeywords>[-<collision-key>]-<YYYYMMDD>.md",
+        "<reverse-date>-<YYYYMMDD>-<task-number>",
         "99999999 - YYYYMMDD",
-        "79738885-NameRules-20261114.md",
-        "acf doc name --keywords",
-        "--collision-key",
+        "79738780-20261219-01/\n      00-RelayRefactor.md\n      01-ReviewRelayLogic.md\n      02-AddRegressionTestCases.md",
+        "79738780-20261219-02/\n      00-AtlasA0Acceptance.md\n      01-ConfirmAcceptanceScope.md",
+        "case-only matches",
         "Do not overwrite",
-        "Keep existing filenames",
-        "data.frontmatter",
+        "Preserve required stable paths",
+        "acf doc name --keywords",
+        "for `data.frontmatter`, not `data.filename`",
+        "Each document's `created_at` is its own UTC creation date",
     ] {
         assert!(block.contains(rule), "missing naming rule: {rule}");
     }
@@ -1435,11 +1437,14 @@ fn instructions_preview_scope_and_lifecycle() {
         assert!(block.contains(rule), "missing endnote rule: {rule}");
     }
     assert_eq!(status()["policy"], "read-only");
-    assert_eq!(status()["block_version"], "v8");
+    assert_eq!(status()["block_version"], "v9");
     let skill = s.call(&["resource", "skill"], 0);
     let skill = skill["content"].as_str().unwrap();
     assert!(skill.contains("`docs/` or `.docs/`"));
-    assert!(skill.contains("acf doc name --keywords"));
+    assert!(skill.contains("<reverse-date>-<YYYYMMDD>-<task-number>"));
+    assert!(skill.contains("00-<PascalCaseKeywords>.md"));
+    assert!(skill.contains("01-<PascalCaseKeywords>.md"));
+    assert!(skill.contains("for `data.frontmatter`, not `data.filename`"));
     assert!(skill.contains("`next_priority`"));
     assert!(skill.contains("## ACF change endnotes"));
     for source in [block.as_str(), skill] {
@@ -1499,7 +1504,7 @@ fn off_keeps_a_file_created_by_on_and_does_not_create_a_missing_file() {
     assert!(
         fs::read_to_string(&path)
             .unwrap()
-            .starts_with("<!-- acf:instructions v8 existing -->")
+            .starts_with("<!-- acf:instructions v9 existing -->")
     );
     assert_eq!(s.call(&["off", "--yes"], 0)["change"], "edit");
     assert!(fs::read(&path).unwrap().is_empty());
@@ -1616,6 +1621,14 @@ fn legacy_instructions_can_be_removed_or_upgraded_without_changing_scope() {
                 .replace("\r\n", "\n")
         ),
     );
+    let v8 = v7.replacen("v7 created", "v8 created", 1).replace(
+        "\n### ACF change endnotes",
+        &format!(
+            "{}\n### ACF change endnotes",
+            include_str!("../crates/acf-runtime/src/instructions-document-structure.md")
+                .replace("\r\n", "\n")
+        ),
+    );
     for (version, policy, legacy) in [
         (
             "v1",
@@ -1632,6 +1645,7 @@ fn legacy_instructions_can_be_removed_or_upgraded_without_changing_scope() {
         ("v5", "private", v5.as_str()),
         ("v6", "private", v6.as_str()),
         ("v7", "private", v7.as_str()),
+        ("v8", "private", v8.as_str()),
     ] {
         let s = Sandbox::new();
         let legacy = legacy.replace("\r\n", "\n");
@@ -1652,10 +1666,12 @@ fn legacy_instructions_can_be_removed_or_upgraded_without_changing_scope() {
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
         let token = preview["preview_token"].as_str().unwrap();
         s.call(&["on", "--apply", token, "--yes"], 0);
-        assert_eq!(status()["block_version"], "v8");
+        assert_eq!(status()["block_version"], "v9");
         assert_eq!(status()["policy"], policy);
         let upgraded = fs::read_to_string(&path).unwrap();
         assert!(upgraded.contains("### New Markdown filenames"));
+        assert!(upgraded.contains("00-<PascalCaseKeywords>.md"));
+        assert!(!upgraded.contains("use the same filename format as `.acf/knowledge/`"));
         assert!(upgraded.contains("### Markdown structure and links"));
         assert!(upgraded.contains("### ACF change endnotes"));
         assert!(upgraded.ends_with(user_rules));
@@ -1665,7 +1681,7 @@ fn legacy_instructions_can_be_removed_or_upgraded_without_changing_scope() {
         assert_eq!(fs::read_to_string(path).unwrap(), user_rules);
     }
 
-    for (version, legacy) in [("v6", v6), ("v7", v7)] {
+    for (version, legacy) in [("v6", v6), ("v7", v7), ("v8", v8)] {
         let s = Sandbox::new();
         let customized = legacy.replace("Plans, passing tests", "Our plans, passing tests");
         s.file("AGENTS.md", &customized);

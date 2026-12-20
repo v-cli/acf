@@ -244,9 +244,9 @@ If the file changes after the preview, ACF will not silently overwrite it. The l
 
 By default a new install authorizes **no persistence**. Choose a standing instruction explicitly with `acf on --policy private` (checkpoints and private candidates) or `--policy shared` (also reviewed, evidence-backed project candidate notes). Use the same `--policy` when applying a token. Repeat installation without a policy to retain the current choice; pass `--policy read-only` to withdraw standing write authorization. These are agent instructions, not access controls. Project approvals, explicit user restrictions and runtime checks still apply. Detailed procedures are bundled in `acf resource skill --json`.
 
-ACF creates `AGENTS.md` if absent, or uses the existing case spelling (for example `agents.md`; not all hosts recognize it). Ambiguous filenames are rejected. It inserts a versioned block before the body, after any UTF-8 BOM and YAML front matter, without reformatting other bytes. You can edit the text between the markers directly. Status reports a valid edited v4–v8 block as `customized`, and running `acf on` again preserves your edits. To change the policy or remove a customized block, edit the file directly; ACF will not overwrite or delete your text. Malformed markers and edited legacy blocks require manual review (`modified`). `acf off` never deletes `AGENTS.md`. It removes only the intact ACF block and any unchanged ACF-generated front matter, preserving all other bytes. If nothing remains, the file is kept empty; if it was already absent, it stays absent. Only bounded (128 KiB), single-link regular UTF-8 text files are supported. Edits to existing files are in place, not crash-atomic; Linux locks are advisory. Avoid simultaneous edits during apply.
+ACF creates `AGENTS.md` if absent, or uses the existing case spelling (for example `agents.md`; not all hosts recognize it). Ambiguous filenames are rejected. It inserts a versioned block before the body, after any UTF-8 BOM and YAML front matter, without reformatting other bytes. You can edit the text between the markers directly. Status reports a valid edited v4–v9 block as `customized`, and running `acf on` again preserves your edits. To change the policy or remove a customized block, edit the file directly; ACF will not overwrite or delete your text. Malformed markers and edited legacy blocks require manual review (`modified`). `acf off` never deletes `AGENTS.md`. It removes only the intact ACF block and any unchanged ACF-generated front matter, preserving all other bytes. If nothing remains, the file is kept empty; if it was already absent, it stays absent. Only bounded (128 KiB), single-link regular UTF-8 text files are supported. Edits to existing files are in place, not crash-atomic; Linux locks are advisory. Avoid simultaneous edits during apply.
 
-Installing the binary alone does not change project behavior. The host must load `AGENTS.md` for the agent to see the naming, metadata, document structure and endnote rules. Preview and apply `acf on` again to upgrade an intact v1–v7 block to v8 while retaining its persistence policy. If the block is customized, add the rule manually to preserve your edits. New `AGENTS.md` files start with YAML front matter; existing front matter is preserved. The v8 marker omits the digest and the default `read-only` label; approval for persisting records is separate from editing the file. `acf instructions status --json` reports `block_version`.
+Installing the binary alone does not change project behavior. The host must load `AGENTS.md` for the agent to see the naming, metadata, document structure and endnote rules. Preview and apply `acf on` again to upgrade an intact v1–v8 block to v9 while retaining its persistence policy. If the block is customized, update the rule manually to preserve your edits. New `AGENTS.md` files start with YAML front matter; existing front matter is preserved. The v9 marker omits the digest and the default `read-only` label; approval for persisting records is separate from editing the file. `acf instructions status --json` reports `block_version`.
 
 The endnote rule, introduced in v6, asks the agent to add a separate endnote section to **every task's final reply**, including read-only tasks. It covers only this task's actual changes under `.acf/` or to files covered by the active source grants (individually granted files, granted directories, and eligible files within them). Use a link to each changed path where the host supports it, otherwise use a code-formatted path. A reply with changes might end like this:
 
@@ -260,19 +260,27 @@ If nothing in scope changed, say so explicitly. If grant status is unavailable a
 
 ### Name new project documents
 
-For a new Markdown document under `docs/` or `.docs/` (including subdirectories), use the same filename convention as `.acf/knowledge/`:
+The v9 instructions put each new main task under `docs/` or `.docs/` in its own folder, with one `00-` main document and optional `01-`, `02-`, … subtask documents:
 
-```sh
-acf doc name --keywords ReleaseChecklist --title 'Release checklist' \
-  --summary 'What to verify before publishing a release.' --json
-# With a known UTC creation date:
-acf doc name --keywords NameRules --created-date 20261114 --json
-# data.filename: 79738885-NameRules-20261114.md
+```text
+docs/
+  79738780-20261219-01/
+    00-RelayRefactor.md
+    01-ReviewRelayLogic.md
+    02-AddRegressionTestCases.md
+  79738780-20261219-02/
+    00-AtlasA0Acceptance.md
+    01-ConfirmAcceptanceScope.md
 ```
 
-Use `data.filename` in the intended directory. The format is `<reverse-date>-<PascalCaseKeywords>[-<collision-key>]-<YYYYMMDD>.md`, where the reverse date is `99999999 - YYYYMMDD`, padded to eight digits. It defaults to today's UTC date, so sorting by filename puts newer creation dates first. Titles and content do not have to be in English.
+The folder name is `<reverse-date>-<YYYYMMDD>-<task-number>`, based on the main task's UTC creation date. The reverse date is `99999999 - YYYYMMDD`, padded to eight digits, so ascending order puts newer dates first. Allocate a new task number after the highest one for that date in the same parent directory, starting at `01`. Keep the main document and subtasks together and assign new subtasks the next number in their task folder. Use meaningful ASCII PascalCase filenames after the numeric prefix; titles and content can use the project's language. Check both folder and file names for collisions, including case-only matches. Update existing documents in place and preserve required stable paths such as `README.md` and `overview.md`.
 
-Copy `data.frontmatter` to the very first line of the new file, before its Markdown heading. It includes `title`, `kind`, `summary`, and the same UTC creation date used in the filename. Supply `--title` and `--summary` for a meaningful preview; without them the title defaults to the keywords and the summary is `null`. The command needs no mount and does not check for collisions, create directories or write files. Check the destination for case-insensitive collisions before creating a file. If it is the same document, update it in place; for a distinct one, refine the keywords or supply `--collision-key <short-lowercase-alphanumeric-key>`. Do not overwrite on collision. Existing files and required stable names such as `README.md` and `overview.md` stay unchanged.
+```sh
+acf doc name --keywords RelayRefactor --title 'Relay refactor' \
+  --summary 'Scope and acceptance criteria for the relay refactor.' --json
+```
+
+For task documents, copy `data.frontmatter` before the heading and ignore `data.filename`. The front matter includes `title`, `kind`, `summary`, and the individual document's UTC `created_at`. The command needs no mount and does not check for collisions, create directories or write files. Its `data.filename` still returns `<reverse-date>-<PascalCaseKeywords>[-<collision-key>]-<YYYYMMDD>.md`; `.acf/knowledge/` and managed exports keep their existing naming conventions.
 
 The four fields from `acf doc name` are a starting point, not a fixed schema for ordinary documentation. Before the closing `---`, tailor `kind` and add fields that help readers and tools compare documents of the same type. Reuse the project's established field names, types and status values; otherwise use concise `snake_case` keys. For example, a development plan might use:
 

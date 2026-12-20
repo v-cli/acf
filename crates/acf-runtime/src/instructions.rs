@@ -31,7 +31,7 @@ macro_rules! v5_body {
     };
 }
 
-const CURRENT: (&str, &str) = (
+const V8: (&str, &str) = (
     "v8",
     concat!(
         v5_body!(),
@@ -40,7 +40,16 @@ const CURRENT: (&str, &str) = (
         include_str!("instructions-endnotes.md"),
     ),
 );
-const VERSIONS: [(&str, &str); 8] = [
+const CURRENT: (&str, &str) = (
+    "v9",
+    concat!(
+        include_str!("instructions-task-documents.md"),
+        include_str!("instructions-document-metadata.md"),
+        include_str!("instructions-document-structure.md"),
+        include_str!("instructions-endnotes.md"),
+    ),
+);
+const VERSIONS: [(&str, &str); 9] = [
     ("v1", include_str!("instructions-v1.md")),
     ("v2", include_str!("instructions-v2.md")),
     ("v3", include_str!("instructions-v3.md")),
@@ -58,11 +67,12 @@ const VERSIONS: [(&str, &str); 8] = [
             include_str!("instructions-endnotes.md"),
         ),
     ),
+    V8,
     CURRENT,
 ];
 
 fn editable(version: &str) -> bool {
-    matches!(version, "v4" | "v5" | "v6" | "v7" | "v8")
+    matches!(version, "v4" | "v5" | "v6" | "v7" | "v8" | "v9")
 }
 
 fn file_metadata() -> String {
