@@ -179,8 +179,8 @@ Review the replacement list, then repeat the command with `--apply <token> --yes
 
 - **Select sources:** `--source` makes a file eligible for retrieval. `--rule` makes an individual file mandatory: ACF reports an error if it cannot read the rule or fit it in the budget. Reattaching replaces the whole grant list. The budget is measured in UTF-8 bytes, not model tokens.
 - **Route by task:** An optional `.acf/routes.toml` can match goal text to sources. For example, a release task can require `docs/release.md`. The routing file needs its own grant and each target must already be covered by a file or directory grant; a route cannot grant itself access. For goals in other languages, define project-specific triggers or select a granted file with `context build --path`.
-- **Resume work:** `task resume <id>` checks the checkpoint's sources against the current files. To replace a checkpoint, supply `--task <id> --expected <revision>` and the full state you want to retain. A stale revision is rejected rather than overwriting another session's progress.
-- **Remember or share:** `memory add` saves a private candidate. `memory verify-quote` can check whether a fact's body occurs verbatim in a granted file; it does not verify an interpretation. `memory share-new` creates a separate project Markdown note after review. `run export` shares an approved summary of a run, not its private action text or evidence paths.
+- **Resume work:** `task resume <id>` checks the checkpoint's sources against the current files. To replace a checkpoint, supply `--task <id> --expected <revision>` and the full state you want to retain. A stale revision is rejected rather than overwriting another session's progress. Source builds advertising `task amend-next` can instead preview only next-action changes with `--task <id> --expected <revision>` and repeatable `--add-next` or `--remove-next` flags. Review the effective changes before applying the exact preview with `--apply <token> --yes`. No change means no write. See the [task update contract](docs/79738779-20261220-01/05-PrivateTaskUpdates.md).
+- **Remember or share:** `memory add` saves a private candidate. Source builds advertising `memory propose` can instead preview a candidate with at least one granted `--source` and save the reviewed content with `--apply <token> --yes`. An exact match in the current mount returns the existing private record rather than writing a duplicate. See the [private candidate contract](docs/79738779-20261220-01/05-PrivateTaskUpdates.md#p4d长期私有候选已实现). `memory verify-quote` can check whether a fact's body occurs verbatim in a granted file; it does not verify an interpretation. `memory share-new` creates a separate project Markdown note after review. `run export` shares an approved summary of a run, not its private action text or evidence paths.
 - **Detach:** Preview `node detach`, then apply it to disable the mount. Detaching does not delete project documents or local records.
 
 Use `acf <command> -h` for arguments and `acf capabilities --json` for the operations supported by your binary. An agent can use the same CLI; `acf resource skill` shows the bundled instructions without installing a global hook.
@@ -207,6 +207,45 @@ ACF reconstructs the minimal declaration (schema version and original Node ID) f
 
 This is not a backup of `.acf/`: shared Markdown, routes, comments from the old declaration, and other files are not restored. Recover those from version control or a separate backup. Private records remain in the existing local store; normal grant and source checks still apply when you resume a task.
 
+### Inspect private record metadata without writing files
+
+Run `acf overview --json` from the mounted project. It returns `acf.overview` (schema version `1`) with separate `tasks`, `memories`, and `runs` summaries for that working copy's **private** store. It does not query shared notes or reports. The command never creates a state store, refreshes a cache, or writes under `.acf/`. Without `--json` it shows the same English keys and state codes as pretty-printed JSON.
+
+- `state`: `empty` means no records of that type exist; `restricted` means none can be shown with the current evidence grants; `available` means at least one inspected record is visible; `incomplete` means the scan reached its limit before finding any visible record. An inactive or conflicting mount, or an unreadable store, returns an error rather than an empty report.
+- `visible`: only records with all their evidence paths still granted are counted. `latest` is the timestamp and revision of the latest visible record inspected, or `null`. No record IDs, evidence paths, goals, actions, or bodies are output.
+- `complete: false`: the command inspected only the latest `record_limit_per_kind` records of that type, in stored update order. The counts are lower bounds, not totals.
+- `needs_review`: visible records with changed or unavailable evidence. Evidence reads are bounded and reused by path; `review_unchecked` counts visible records with no known mismatch but at least one check deferred by `source_check_limit`. A complete record scan does not imply every source was checked.
+
+### Observe live ACF receipts in Pi (optional)
+
+From an ACF source checkout, build the CLI and explicitly load the repository's [Pi extension](integrations/pi/acf-receipts.ts). For another project, run Pi there and use absolute paths to the trusted binary and extension.
+
+```sh
+cargo build --locked
+ACF_PI_BINARY="$PWD/target/debug/acf" pi -e "$PWD/integrations/pi/acf-receipts.ts"
+```
+
+In Pi TUI or RPC, use `/acf-capture on <task UUID>` and confirm to enable this session's receipts. The UUID labels the task you selected; it does not read or validate a saved task. Use `/acf-capture status` or `/acf-capture off` to inspect or stop capture. The extension reports finalized top-level tool calls and queries live overview counts at completed turns. Observation alone does not save messages, tool details, receipts, ACF records, or a Markdown snapshot. Observation consent expires, does not carry over to another session or branch, and does not authorize any writes. Pi's own session retention settings are separate.
+
+The adapter uses `overview --host-binding --json` and `overview --expect-host-binding <binding> --json` to scope read-only queries. The binding is a current-state check, not a credential or write authorization. The optional extension was verified with Pi 1.8.0 in offline RPC mode; the normal ACF installation does not install or activate it.
+
+To save one eligible failure from Pi, select an existing checkpoint when enabling capture. After the run settles, use `/acf-capture save <turn> <task revision>` and confirm the individual record. This requires a source build advertising `run capture-failures`. If the result is unknown, reviewing the same turn and revision again in the active capture won't create a duplicate.
+
+To separately approve **automatic private failure runs** for the current Pi session, use `/acf-capture auto on <task revision>` and confirm. The CLI must also advertise `run capture-target`. Approval applies only to future eligible turns on that task and revision, for up to 10 minutes and eight commit attempts. Use `/acf-capture status` to check the remaining scope or `/acf-capture auto off` to stop. Observation alone never authorizes saving. Session approval stores no transcript or tool details and does not authorize task updates, memory candidates, exports, or sharing. See the [private run capture contract](docs/79738779-20261220-01/04-PrivateRunCapture.md).
+
+### Save a local record overview (optional, Linux)
+
+To create `.acf/local/overview.md`, inspect `data.details.after` and the local-copy notice before applying the exact preview:
+
+```sh
+acf overview --write-view --json
+acf overview --write-view --apply <token> --yes --json
+```
+
+The English snapshot contains counts and scan coverage, not record text, IDs, revisions, or evidence paths. An active, declared mount is required. In a Git worktree the target must be untracked and ignored by repository-local rules, for example with `/.acf/local/` in the project root's `.gitignore`. ACF does not change ignore rules. Check sync and backup settings yourself: a copy may outlast access revocation.
+
+This command only creates a new file. An identical snapshot is left untouched; if it is stale or modified, move it aside before rebuilding or use `acf overview --json` for current results. A failed durability check can mean the file was installed; inspect the target and preview again rather than retrying the old token. ACF does not refresh or remove the snapshot automatically.
+
 ### Save a local status summary (optional)
 
 For an initialized project, save a Markdown snapshot you can open directly from `.acf/`. First inspect `data.details.after`, then apply the exact reviewed preview:
@@ -218,7 +257,18 @@ acf status --write-summary --apply <token> --yes --json
 
 The command creates or refreshes `.acf/status.local.md`. It reports the snapshot time, local mount and instruction states, and grant counts. It omits private records, machine identities, absolute paths and grant paths. To include the active grant paths as project-relative text, repeat `--include-grant-paths` in **both** commands. A changed grant list or target file requires a fresh preview. ACF refuses to overwrite an unknown or hand-edited summary; move it aside if you want to preserve it. A valid declaration is required: `acf on` by itself, an external mount, or a conflicting mount cannot produce the file.
 
-This is an opt-in snapshot, not a recovery copy, an ACF source, or proof of current authorization. No other command refreshes it, including after grant revocation. You may delete it or regenerate it without paths. If your checkout is versioned, consider ignoring `/.acf/status.local.md` locally and checking your backup or sync rules separately; ACF does not edit those rules. Refreshes of existing summaries use in-place writes; if interrupted, use live diagnostics and move the damaged summary aside before regenerating it.
+This is an opt-in snapshot, not a recovery copy, an ACF source, or proof of current authorization. No other command refreshes it, including after grant revocation. If your checkout is versioned, consider ignoring `/.acf/status.local.md` locally and checking your backup or sync rules separately; ACF does not edit those rules. Refreshes of existing summaries use in-place writes; if interrupted, use live diagnostics and move the damaged summary aside before regenerating it.
+
+### Review local snapshots before manual cleanup (Linux)
+
+On builds that advertise `snapshot review`, check either fixed path from its registered working copy, even after detaching:
+
+```sh
+acf snapshot review overview --json  # .acf/local/overview.md
+acf snapshot review status --json    # .acf/status.local.md
+```
+
+The command returns `missing`, `intact`, or `unrecognized` without printing snapshot contents or opening private records. `intact` means the generated marker matches the current content, not that the snapshot is current. Preserve unrecognized files and stop on any unsafe-target or identity error. For separately approved manual cleanup, stop concurrent writers and sync, recheck the fixed path and fingerprint, then verify the reviewed path reports `missing` afterward. The fingerprint is a comparison aid, not a deletion token: there is no `--apply` or CLI delete. Existing copies in backups, sync, or Git are unaffected.
 
 ### Install or remove project instructions (optional)
 
@@ -308,17 +358,30 @@ This is agent guidance, not a CLI check or automatic rewrite. Respect single-fil
 
 New shared notes, exported run reports, and new `AGENTS.md` files start with YAML front matter containing `title`, `kind`, and `summary`. Notes and reports keep their existing type-specific metadata, such as revision, visibility, and outcome. The summary is a short excerpt of the reviewed note body or public run summary and is visible in the write preview. No private task context is added. Existing files are not bulk migrated.
 
+### Review English text before publishing
+
+Source builds whose publish command lists `--language` in its help require `--language en` for both preview and apply. It attests that the reviewer has checked the exact English text; it is not a language detector, a translator, or consent to publish. Do not attest to non-English prose. Review the destination and all public fields, including the generated excerpt and any original record IDs. Reuse the same arguments with `--apply <token> --yes` only after separate approval. Preview tokens expire after ten minutes and are not an audit log. Older installations may not recognize `--language`; they do not enforce this attestation step, so review the English text explicitly before any authorized publication.
+
+For example, preview a new candidate or a public run report with:
+
+```sh
+acf memory share-new --kind fact --title 'UTC convention' --body 'The team uses UTC.' --keywords TimeZone --language en --json
+acf run export <run-id> --keywords ReviewResult --summary 'The review finished.' --language en --json
+```
+
+A shared candidate is an independent document, not a promotion of private memory. A run export checks the run and linked task's current source grants and blocks publication if the run evidence has changed or is unavailable. It does not publish private action text or evidence paths. Narrowing grants or detaching stops affected future exports, but does not remove Markdown already published or copies in Git, backups, or sync services. See the [publication and retention boundaries](docs/79738779-20261220-01/06-SharedPublicationGovernance.md).
+
 ### Update a shared note (Windows only)
 
 Use `memory share-update` to replace the **entire body** of an existing shared candidate. The project needs an active, non-external mount. Use the project-relative long path under `.acf/knowledge/{facts,decisions,experiences,procedures}/` and the note's current `revision`. Only the front matter format emitted by `memory share-new` is supported (LF or CRLF); unfamiliar fields, verified notes, and notes from another node are rejected. The update preserves the title, ID, creation time, node, and candidate status. It refreshes the front-matter summary from the new body, adding one to legacy notes that do not have it. It does not modify private memory.
 
 ```powershell
 $note = '.acf/knowledge/facts/<existing-file>.md'
-$argsForNote = @('memory', 'share-update', '--path', $note, '--expected', '1', '--body', 'The complete replacement body.')
+$argsForNote = @('memory', 'share-update', '--path', $note, '--expected', '1', '--body', 'The complete replacement body.', '--language', 'en')
 $preview = acf @argsForNote --json | ConvertFrom-Json
 if (-not $preview.ok) { throw $preview.error.message }
-$preview.data.details | Format-List update, expected, revision, before, after
-# Apply only after reviewing the path and both complete bodies.
+$preview.data.details | Format-List update, expected, revision, title, language, before, after, summary
+# Apply only after reviewing the path, retained title, and both complete bodies.
 acf @argsForNote --apply $preview.data.preview_token --yes --json
 ```
 

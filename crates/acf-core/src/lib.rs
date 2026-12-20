@@ -1,4 +1,5 @@
 //! Pure contracts. File names, hashes and routing are independent of storage.
+pub mod overview;
 use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

@@ -11,8 +11,10 @@ impl App {
         id: Uuid,
         keywords: &str,
         summary: &str,
+        language: &str,
         apply: Option<&str>,
     ) -> Result<Value> {
+        markdown::publication_language(language)?;
         text(summary, 4096)?;
         let (_lock, m) = self.active(apply.is_some())?;
         if m.external {
@@ -26,6 +28,18 @@ impl App {
         let run = v
             .get("record")
             .ok_or_else(|| err("not_granted", "Run evidence is restricted"))?;
+        let task: Uuid = serde_json::from_value(run["task_id"].clone())
+            .map_err(|_| err("database", "Invalid run task ID"))?;
+        let parent = self.checked(&m, storage::get(&state, "task", task)?)?;
+        if parent.get("record").is_none() {
+            return Err(err("not_granted", "Task evidence is restricted"));
+        }
+        if v["needs_review"] != false {
+            return Err(err(
+                "review_required",
+                "Run evidence has changed or is unavailable; review it before exporting",
+            ));
+        }
         let date = DateTime::parse_from_rfc3339(
             run["created_at"]
                 .as_str()
@@ -46,7 +60,14 @@ impl App {
         }
         let path = format!(".acf/records/runs/{name}");
         let excerpt = markdown::summary(summary);
-        let details = json!({"summary":excerpt,"create":path,"node_id":m.scope.node_id,"task_id":run["task_id"],"source_run_id":id,"source_revision":run["revision"],"created_at":run["created_at"],"updated_at":run["updated_at"],"reported_outcome":run["outcome"],"needs_review":v["needs_review"],"public_summary":summary,"visibility":"project"});
+        let details = json!({
+            "mount": m.scope, "create": path, "title": keywords, "language": language,
+            "summary": excerpt, "public_summary": summary, "visibility": "project",
+            "node_id": m.scope.node_id, "task_id": task, "source_run_id": id,
+            "source_revision": run["revision"], "created_at": run["created_at"],
+            "updated_at": run["updated_at"], "reported_outcome": run["outcome"],
+            "needs_review": false,
+        });
         if let Some(pre) = self.guard("run.export", &details, apply)? {
             return Ok(pre);
         }

@@ -6,10 +6,10 @@ use serde_json::{Value, json};
 use std::fmt::Write;
 
 const ACTION: &str = "status.write-summary";
-const PATH: &str = ".acf/status.local.md";
+pub(crate) const PATH: &str = ".acf/status.local.md";
 const MARKER: &str = "<!-- acf:status-summary v1 ";
 
-fn managed(text: &str) -> bool {
+pub(crate) fn managed(text: &str) -> bool {
     text.split_once('\n').is_some_and(|(header, body)| {
         header
             .strip_prefix(MARKER)

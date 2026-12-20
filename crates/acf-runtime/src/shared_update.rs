@@ -11,6 +11,7 @@ use uuid::Uuid;
 struct Candidate<'a> {
     id: Uuid,
     revision: u64,
+    title: String,
     header: &'a str,
     eol: &'static str,
     body: &'a str,
@@ -105,6 +106,7 @@ impl<'a> Candidate<'a> {
         Ok(Self {
             id,
             revision,
+            title,
             header,
             eol,
             body,
@@ -164,8 +166,10 @@ impl App {
         path: &str,
         expected: u64,
         body: &str,
+        language: &str,
         apply: Option<&str>,
     ) -> Result<Value> {
+        markdown::publication_language(language)?;
         let (_lock, m) = self.active(apply.is_some())?;
         if m.external {
             return Err(err(
@@ -205,7 +209,8 @@ impl App {
             ));
         }
         let details = json!({"mount":m.scope,"update":path,"expected":expected,"revision":revision,
-            "id":note.id,"sha256":evidence.sha256,"before":note.body,"after":body,"summary":markdown::summary(body)});
+            "id":note.id,"sha256":evidence.sha256,"before":note.body,"after":body,"summary":markdown::summary(body),
+            "title":note.title,"language":language});
         if let Some(preview) = self.guard("memory.share-update", &details, apply)? {
             return Ok(preview);
         }
@@ -235,6 +240,7 @@ mod tests {
             let raw = RAW.replace('\n', eol);
             let note = Candidate::parse(&raw, "facts", NODE).unwrap();
             assert_eq!(note.id, Uuid::from_u128(2));
+            assert_eq!(note.title, "Quoted: \"UTC\"");
             assert_eq!(note.body, "Old body");
             let body = "\nReplacement\n\n---\n\nFull text\n";
             let updated = note.render(note.next_revision(1).unwrap(), AT, body);

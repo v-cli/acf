@@ -2,19 +2,27 @@
 #[cfg(not(any(target_os = "linux", windows)))]
 compile_error!("ACF supports Linux and Windows");
 mod backup;
+mod candidate;
 mod export;
 mod index;
 mod instructions;
 mod markdown;
 mod memory;
+mod observed_run;
+mod overview;
+#[cfg(target_os = "linux")]
+mod overview_view;
 mod project;
 mod recovery;
 mod routes;
 #[cfg(any(windows, test))]
 mod shared_update;
+#[cfg(target_os = "linux")]
+mod snapshot_review;
 mod status;
 mod status_summary;
 mod storage;
+mod task_amend;
 #[cfg(windows)]
 mod winfs;
 use acf_core::{
@@ -22,6 +30,7 @@ use acf_core::{
 };
 use chrono::{SecondsFormat, Utc};
 pub use markdown::document_frontmatter;
+pub use observed_run::ObservedRun;
 use project::Project;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -680,8 +689,10 @@ impl App {
         title: &str,
         body: &str,
         keywords: &str,
+        language: &str,
         apply: Option<&str>,
     ) -> Result<Value> {
+        markdown::publication_language(language)?;
         text(title, 256)?;
         text(body, 8192)?;
         if title.contains(['\r', '\n']) || body.contains("{{") {
@@ -713,7 +724,7 @@ impl App {
         }
         let path = format!(".acf/knowledge/{folder}/{name}");
         let summary = markdown::summary(body);
-        let details = json!({"mount":m.scope,"create":path,"title":title,"kind":kind,"summary":summary,"body":body,"status":"candidate","visibility":"project"});
+        let details = json!({"mount":m.scope,"create":path,"title":title,"kind":kind,"summary":summary,"body":body,"language":language,"status":"candidate","visibility":"project"});
         if let Some(pre) = self.guard("memory.share-new", &details, apply)? {
             return Ok(pre);
         }

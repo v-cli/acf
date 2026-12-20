@@ -9,6 +9,8 @@ mod windows;
 
 #[cfg(target_os = "linux")]
 pub use linux::Project;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::VIEW_PATH;
 #[cfg(windows)]
 pub use windows::Project;
 

@@ -24,6 +24,18 @@ pub(crate) fn scalar(value: &str) -> String {
     quoted
 }
 
+/// Require a caller's language attestation, not a guess from character ranges.
+pub(crate) fn publication_language(language: &str) -> Result<()> {
+    if language == "en" {
+        Ok(())
+    } else {
+        Err(err(
+            "invalid_input",
+            "Review the English publication text and declare language en",
+        ))
+    }
+}
+
 /// Only use text already approved for the document, never private context.
 pub(crate) fn summary(body: &str) -> String {
     const LIMIT: usize = 200;

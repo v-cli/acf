@@ -10,6 +10,10 @@ use std::{
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
+#[path = "linux_overview.rs"]
+mod overview_view;
+pub(crate) use overview_view::VIEW_PATH;
+
 const DIR: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::CLOEXEC)

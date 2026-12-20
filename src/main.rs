@@ -3,7 +3,7 @@ mod managed;
 mod notices;
 mod update;
 use acf_core::{Result, err, filename};
-use acf_runtime::{App, Roots};
+use acf_runtime::{App, ObservedRun, Roots};
 use chrono::{NaiveDate, Utc};
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
@@ -93,6 +93,27 @@ enum Command {
         #[arg(long, requires = "apply")]
         yes: bool,
     },
+    /// Summarize visible private tasks, memories and runs (read-only by default).
+    Overview {
+        /// Preview creating a local Markdown overview; never replace an existing file.
+        #[arg(long, conflicts_with_all = ["host_binding", "expect_host_binding"])]
+        write_view: bool,
+        /// Return only a read-only binding to this workspace and current mount.
+        #[arg(long, conflicts_with = "expect_host_binding")]
+        host_binding: bool,
+        /// Return live counts only if this read-only host binding still matches.
+        #[arg(long)]
+        expect_host_binding: Option<String>,
+        /// Apply only the exact reviewed view preview.
+        #[arg(long, requires_all = ["write_view", "yes"])]
+        apply: Option<String>,
+        /// Confirm creating the reviewed view; requires --apply.
+        #[arg(long, requires = "apply")]
+        yes: bool,
+    },
+    /// Inspect a fixed local Markdown snapshot before manual cleanup.
+    #[command(subcommand)]
+    Snapshot(Snapshot),
     /// Identify project files to consider before granting access.
     Inspect,
     /// Set up a project with default read grants and project instructions.
@@ -148,6 +169,15 @@ enum Command {
     /// Create, inspect, or restore explicit local snapshots of private records.
     #[command(subcommand)]
     Backup(Backup),
+}
+#[derive(Subcommand)]
+enum Snapshot {
+    /// Check the snapshot and its working copy without changing any files.
+    Review {
+        /// The fixed overview or status snapshot; arbitrary paths are not accepted.
+        #[arg(value_parser = ["overview", "status"])]
+        target: String,
+    },
 }
 #[derive(Args)]
 struct Apply {
@@ -293,6 +323,22 @@ enum Task {
         #[arg(long)]
         yes: bool,
     },
+    /// Preview changing only the next actions of an existing private checkpoint.
+    AmendNext {
+        #[arg(long)]
+        task: Uuid,
+        /// Current positive revision of the selected checkpoint.
+        #[arg(long)]
+        expected: u64,
+        /// Append this exact action if absent. Repeat for several actions.
+        #[arg(long)]
+        add_next: Vec<String>,
+        /// Remove all exact matches for this action. Repeat for several actions.
+        #[arg(long)]
+        remove_next: Vec<String>,
+        #[command(flatten)]
+        write: Apply,
+    },
     /// Read a checkpoint and check its sources for changes.
     Resume { id: Uuid },
     /// List task checkpoints for this mount.
@@ -351,12 +397,25 @@ enum Memory {
         #[arg(long)]
         yes: bool,
     },
+    /// Preview a private evidence-backed candidate, or save the exact approved preview.
+    Propose {
+        #[command(flatten)]
+        note: Note,
+        /// Granted project source; repeat to cite more than one.
+        #[arg(long, required = true)]
+        source: Vec<String>,
+        #[command(flatten)]
+        write: Apply,
+    },
     /// Preview or create a new shared Markdown note without copying private records.
     ShareNew {
         #[command(flatten)]
         note: Note,
         #[arg(long)]
         keywords: String,
+        /// Attest that the title and body are ready for English publication.
+        #[arg(long, value_parser = ["en"])]
+        language: String,
         #[command(flatten)]
         write: Apply,
     },
@@ -372,6 +431,9 @@ enum Memory {
         /// Complete replacement body, not a patch or an append.
         #[arg(long)]
         body: String,
+        /// Attest that the retained title and replacement body are ready for English publication.
+        #[arg(long, value_parser = ["en"])]
+        language: String,
         #[command(flatten)]
         write: Apply,
     },
@@ -389,6 +451,9 @@ enum Run {
         keywords: String,
         #[arg(long)]
         summary: String,
+        /// Attest that the report title and public summary are ready for English publication.
+        #[arg(long, value_parser = ["en"])]
+        language: String,
         #[command(flatten)]
         write: Apply,
     },
@@ -404,6 +469,37 @@ enum Run {
         source: Vec<String>,
         #[arg(long)]
         yes: bool,
+    },
+    /// Check a Pi capture target without writing or returning private text.
+    CaptureTarget {
+        #[arg(long)]
+        task: Uuid,
+        #[arg(long)]
+        expected: u64,
+        #[arg(long)]
+        expect_host_binding: String,
+    },
+    /// Preview saving one observed Pi failure, or apply the exact approved preview.
+    CaptureFailures {
+        #[arg(long)]
+        task: Uuid,
+        /// Current revision of the selected private checkpoint.
+        #[arg(long)]
+        expected: u64,
+        /// Binding from a read-only overview query made for this workspace.
+        #[arg(long)]
+        expect_host_binding: String,
+        /// Stable opaque Pi session identifier.
+        #[arg(long)]
+        session: Uuid,
+        /// Stable opaque completed-turn identifier; reuse it on retry.
+        #[arg(long)]
+        event: Uuid,
+        /// Number of executed top-level tool calls that failed (zero skips).
+        #[arg(long)]
+        failed_tools: u16,
+        #[command(flatten)]
+        write: Apply,
     },
     /// Read a run record and check its evidence.
     Show { id: Uuid },
@@ -434,6 +530,13 @@ fn capabilities() -> Value {
         ("status", "none"),
         ("status --explain", "none"),
         ("status --write-summary", "project"),
+        ("overview", "none"),
+        ("overview --host-binding", "none"),
+        ("overview --expect-host-binding", "none"),
+        #[cfg(target_os = "linux")]
+        ("overview --write-view", "project"),
+        #[cfg(target_os = "linux")]
+        ("snapshot review", "none"),
         ("inspect", "none"),
         ("init", "project"),
         ("instructions status", "none"),
@@ -452,15 +555,19 @@ fn capabilities() -> Value {
         ("context build", "none"),
         ("context explain", "none"),
         ("task checkpoint", "local"),
+        ("task amend-next", "local"),
         ("task resume", "none"),
         ("task list", "none"),
         ("memory add", "local"),
+        ("memory propose", "local"),
         ("memory share-new", "project"),
         #[cfg(windows)]
         ("memory share-update", "project"),
         ("memory show", "none"),
         ("memory list", "none"),
         ("run record", "local"),
+        ("run capture-target", "none"),
+        ("run capture-failures", "local"),
         ("run export", "project"),
         ("run show", "none"),
         ("run list", "none"),
@@ -471,6 +578,8 @@ fn capabilities() -> Value {
     let preview_apply = [
         "init",
         "status --write-summary",
+        #[cfg(target_os = "linux")]
+        "overview --write-view",
         "instructions install",
         "instructions remove",
         "on",
@@ -479,9 +588,12 @@ fn capabilities() -> Value {
         "node restore-declaration",
         "node attach",
         "node detach",
+        "task amend-next",
+        "memory propose",
         "memory share-new",
         #[cfg(windows)]
         "memory share-update",
+        "run capture-failures",
         "run export",
         "backup create",
         "backup restore",
@@ -581,6 +693,8 @@ fn dispatch(cli: Cli) -> Result<Value> {
                     write_summary: true,
                     ..
                 }
+                | Command::Overview { .. }
+                | Command::Snapshot(_)
                 | Command::Node(Node::RestoreDeclaration(_))
                 | Command::Backup(_)
         )
@@ -636,6 +750,38 @@ fn dispatch(cli: Cli) -> Result<Value> {
             ..
         } => a.status_summary(include_grant_paths, apply.as_deref()),
         Command::Status { .. } => a.status(),
+        Command::Overview {
+            host_binding: true, ..
+        } => Ok(json!({
+            "schema": "acf.overview-host-binding", "schema_version": 1,
+            "binding": a.overview_host_binding()?,
+        })),
+        Command::Overview {
+            write_view: false,
+            expect_host_binding,
+            ..
+        } => {
+            let report = if let Some(expected) = expect_host_binding {
+                a.overview_for_host(&expected)?
+            } else {
+                a.overview()?
+            };
+            serde_json::to_value(report).map_err(|_| err("internal", "Serialization failed"))
+        }
+        #[cfg(target_os = "linux")]
+        Command::Overview { apply, .. } => a.overview_view(apply.as_deref()),
+        #[cfg(not(target_os = "linux"))]
+        Command::Overview { .. } => Err(err(
+            "unsupported",
+            "Writing a local overview is not supported on this platform",
+        )),
+        #[cfg(target_os = "linux")]
+        Command::Snapshot(Snapshot::Review { target }) => a.review_snapshot(&target),
+        #[cfg(not(target_os = "linux"))]
+        Command::Snapshot(Snapshot::Review { target }) => Err(err(
+            "unsupported",
+            format!("Local {target} snapshot review is not supported on this platform"),
+        )),
         Command::Inspect => a.inspect(),
         Command::Init {
             no_instructions,
@@ -712,21 +858,47 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 &source,
             )
         }
+        Command::Task(Task::AmendNext {
+            task,
+            expected,
+            add_next,
+            remove_next,
+            write,
+        }) => a.amend_next(
+            task,
+            expected,
+            &add_next,
+            &remove_next,
+            write.apply.as_deref(),
+        ),
         Command::Task(Task::Resume { id }) => a.read_record("task", id),
         Command::Task(Task::List) => a.list("task"),
         Command::Memory(Memory::Add { note, source, yes }) => {
             confirm(yes)?;
             a.note(note.kind.name(), &note.title, &note.body, &source)
         }
+        Command::Memory(Memory::Propose {
+            note,
+            source,
+            write,
+        }) => a.propose_candidate(
+            note.kind.name(),
+            &note.title,
+            &note.body,
+            &source,
+            write.apply.as_deref(),
+        ),
         Command::Memory(Memory::ShareNew {
             note,
             keywords,
+            language,
             write,
         }) => a.share(
             note.kind.name(),
             &note.title,
             &note.body,
             &keywords,
+            &language,
             write.apply.as_deref(),
         ),
         #[cfg(windows)]
@@ -734,16 +906,18 @@ fn dispatch(cli: Cli) -> Result<Value> {
             path,
             expected,
             body,
+            language,
             write,
-        }) => a.share_update(&path, expected, &body, write.apply.as_deref()),
+        }) => a.share_update(&path, expected, &body, &language, write.apply.as_deref()),
         Command::Memory(Memory::Show { id }) => a.read_record("memory", id),
         Command::Memory(Memory::List) => a.list("memory"),
         Command::Run(Run::Export {
             id,
             keywords,
             summary,
+            language,
             write,
-        }) => a.export_run(id, &keywords, &summary, write.apply.as_deref()),
+        }) => a.export_run(id, &keywords, &summary, &language, write.apply.as_deref()),
         Command::Run(Run::Record {
             task,
             action,
@@ -759,6 +933,30 @@ fn dispatch(cli: Cli) -> Result<Value> {
         Command::Backup(Backup::Restore { id, write }) => {
             a.backup_restore(&id, write.apply.as_deref())
         }
+        Command::Run(Run::CaptureTarget {
+            task,
+            expected,
+            expect_host_binding,
+        }) => a.capture_target(task, expected, &expect_host_binding),
+        Command::Run(Run::CaptureFailures {
+            task,
+            expected,
+            expect_host_binding,
+            session,
+            event,
+            failed_tools,
+            write,
+        }) => a.capture_failures(
+            &ObservedRun {
+                task,
+                expected,
+                session,
+                event,
+                failed_tools,
+            },
+            &expect_host_binding,
+            write.apply.as_deref(),
+        ),
         Command::Run(Run::List) => a.list("run"),
         Command::Run(Run::Show { id }) => a.read_record("run", id),
         _ => unreachable!(),
@@ -803,12 +1001,16 @@ fn main() -> ExitCode {
             let c = match e.code {
                 "invalid_input" | "invalid_arguments" | "invalid_name" | "invalid_path" => 2,
                 "revision_conflict"
+                | "event_conflict"
+                | "review_required"
                 | "mount_conflict"
                 | "node_conflict"
                 | "name_conflict"
                 | "stale_preview"
                 | "instructions_conflict"
                 | "summary_conflict"
+                | "view_conflict"
+                | "host_scope_changed"
                 | "backup_conflict" => 3,
                 "approval_required" | "not_granted" | "budget_blocked" | "required_unavailable" => {
                     4
