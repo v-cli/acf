@@ -15,29 +15,26 @@ pub struct ObservedRun {
     pub failed_tools: u16,
 }
 
-impl ObservedRun {
-    fn run_id(&self, scope: &Scope) -> Result<Uuid> {
-        let key = json!([
-            "acf.pi-tool-failures.v1",
-            scope.node_id,
-            scope.mount_id,
-            self.task,
-            self.session,
-            self.event
-        ]);
-        let digest = hash(key.to_string().as_bytes());
-        let bytes = Uuid::parse_str(&digest[..32])
-            .map_err(|_| err("internal", "Unable to derive run identifier"))?;
-        // Separate these IDs from explicit, randomly generated v4 run IDs.
-        Ok(Builder::from_custom_bytes(*bytes.as_bytes()).into_uuid())
-    }
+pub(super) fn run_id(
+    domain: &str,
+    scope: &Scope,
+    task: Uuid,
+    session: Uuid,
+    event: Uuid,
+) -> Result<Uuid> {
+    let key = json!([domain, scope.node_id, scope.mount_id, task, session, event]);
+    let digest = hash(key.to_string().as_bytes());
+    let bytes = Uuid::parse_str(&digest[..32])
+        .map_err(|_| err("internal", "Unable to derive run identifier"))?;
+    // Separate these IDs from explicit, randomly generated v4 run IDs.
+    Ok(Builder::from_custom_bytes(*bytes.as_bytes()).into_uuid())
 }
 
-fn same_scope(a: &Scope, b: &Scope) -> bool {
+pub(super) fn same_scope(a: &Scope, b: &Scope) -> bool {
     a.node_id == b.node_id && a.mount_id == b.mount_id
 }
 
-fn receipt(status: &str, run: Option<Uuid>) -> Value {
+pub(super) fn receipt(status: &str, run: Option<Uuid>) -> Value {
     json!({
         "schema": "acf.observed-run-receipt",
         "schema_version": 1,
@@ -48,7 +45,7 @@ fn receipt(status: &str, run: Option<Uuid>) -> Value {
 }
 
 impl App {
-    fn require_capture_binding(&self, mount: &Mount, expected: &str) -> Result<String> {
+    pub(super) fn require_capture_binding(&self, mount: &Mount, expected: &str) -> Result<String> {
         let binding = self.host_binding(mount);
         if binding != expected {
             return Err(err(
@@ -59,7 +56,7 @@ impl App {
         Ok(binding)
     }
 
-    fn capture_task(
+    pub(super) fn capture_task(
         &self,
         state: &rusqlite::Connection,
         mount: &Mount,
@@ -119,7 +116,7 @@ impl App {
             return Err(err("invalid_input", "Invalid observed run metadata"));
         }
         // The registry write lock serializes writes with each other and with grant changes.
-        let (_registry, mount) = self.active(apply.is_some())?;
+        let (registry, mount) = self.active(apply.is_some())?;
         let binding = self.require_capture_binding(&mount, expected_binding)?;
         let state = self
             .paths
@@ -127,7 +124,13 @@ impl App {
             .ok_or_else(|| err("not_found", "No task records in this mount"))?;
         let (task, needs_review) = self.capture_task(&state, &mount, input.task)?;
 
-        let id = input.run_id(&mount.scope)?;
+        let id = run_id(
+            "acf.pi-tool-failures.v1",
+            &mount.scope,
+            input.task,
+            input.session,
+            input.event,
+        )?;
         // This v1 summary doubles as the canonical payload for replay comparisons.
         let action = format!(
             "Pi completed turn: failed tool calls = {}.",
@@ -202,11 +205,12 @@ impl App {
             visibility: "private".into(),
             action,
             outcome: "failed".into(),
-            scope: mount.scope,
+            scope: mount.scope.clone(),
             sources: task.sources,
         })?;
         // The durable run row is the replay marker; both are committed by one INSERT.
         storage::save(&state, "run", id, 0, &at, &run)?;
-        Ok(receipt("saved", Some(id)))
+        drop(state);
+        Ok(self.private_commit_receipt(registry, &mount, "runs", receipt("saved", Some(id))))
     }
 }

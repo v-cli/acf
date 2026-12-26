@@ -1,15 +1,108 @@
 //! Explicit P2a projection of the live overview. No subscriptions or private writes.
-use crate::{App, project::VIEW_PATH};
+use crate::{
+    App, Mount,
+    project::{VIEW_PATH, ViewTarget},
+};
 use acf_core::{Result, err, hash, overview::*};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
 use std::{fmt::Write, fs, io::ErrorKind, path::Path, process::Command};
 
 const ACTION: &str = "overview.write-view";
-const MARKER: &str = "<!-- acf:overview-view v1 ";
-const TIME: &str = "\n- Snapshot time (UTC): ";
+pub(crate) const MARKER: &str = "<!-- acf:overview-view v1 ";
+pub(crate) const TIME: &str = "\n- Snapshot time (UTC): ";
+const COPY_NOTICE: &str = "Confirm that sync and backup rules protect this local snapshot. It can remain after access is revoked.";
+
+pub(crate) struct InitialOverview {
+    target: Option<ViewTarget>,
+    vcs: &'static str,
+    after: String,
+}
+
+impl InitialOverview {
+    pub(crate) fn details(&self) -> Value {
+        json!({"path":VIEW_PATH,"change":"create","version_control":self.vcs,
+            "local_copy_notice":COPY_NOTICE,"target":self.target,"after":self.after})
+    }
+}
+
+fn snapshot(body: &str, issued: i64) -> Result<String> {
+    let time = DateTime::<Utc>::from_timestamp(issued, 0)
+        .ok_or_else(|| err("invalid_input", "Invalid snapshot time"))?
+        .to_rfc3339_opts(SecondsFormat::Secs, true);
+    let body = format!("{body}{TIME}{time}\n");
+    Ok(format!("{MARKER}{} -->\n{body}", hash(body.as_bytes())))
+}
 
 impl App {
+    pub(crate) fn plan_initial_overview(
+        &self,
+        node: Option<uuid::Uuid>,
+        issued: i64,
+    ) -> Result<InitialOverview> {
+        let vcs = version_control(&self.p.root, VIEW_PATH)?;
+        let target = self.p.init_overview_target(node)?;
+        Ok(InitialOverview {
+            target,
+            vcs,
+            after: snapshot(&render(&Self::empty_overview()), issued)?,
+        })
+    }
+
+    pub(crate) fn create_initial_overview(
+        &self,
+        init_mount: &Mount,
+        plan: InitialOverview,
+    ) -> Result<Value> {
+        // Take the write lock after init commits to serialize with grants and private commits.
+        let (_registry, current) = self.active(true)?;
+        let digest = hash(plan.after.as_bytes());
+        if self.host_binding(init_mount) != self.host_binding(&current)
+            || version_control(&self.p.root, VIEW_PATH)? != plan.vcs
+            || managed_content(&plan.after)
+                != Some(render(&self.overview_for_mount(&current)?).as_str())
+        {
+            return Err(err(
+                "stale_preview",
+                "Initialization view conditions changed",
+            ));
+        }
+        let node = current.scope.node_id;
+        let target = match plan.target {
+            Some(target) => target,
+            None => self.p.new_init_overview_target(node)?,
+        };
+        self.p.create_overview(node, &target, &plan.after)?;
+        Ok(json!({"state":"created","path":VIEW_PATH,"sha256":digest}))
+    }
+
+    /// Compare only the aggregate content represented by the v1 snapshot. A
+    /// matching table does not establish provenance or equal record revisions.
+    pub fn check_overview_view(&self) -> Result<Value> {
+        let (_registry, mount) = self.active(false)?;
+        if mount.external {
+            return Err(err(
+                "invalid_target",
+                "A local overview requires a declared project",
+            ));
+        }
+        let (_, before) = self.p.read_overview_target(mount.scope.node_id)?;
+        let live = self.overview_for_mount(&mount)?;
+        let state = match before.as_deref() {
+            None => "missing",
+            Some(text) => match managed_content(text) {
+                None => "unrecognized",
+                Some(content) if content == render(&live) => "matches_counts",
+                Some(_) => "stale",
+            },
+        };
+        Ok(json!({
+            "schema":"acf.overview-comparison", "schema_version":1, "path":VIEW_PATH,
+            "state":state, "live":live,
+            "scope":"Rendered counts and scan coverage only; not record identity, revision history or proof of freshness."
+        }))
+    }
+
     pub fn overview_view(&self, apply: Option<&str>) -> Result<Value> {
         let issued = Self::preview_time(apply)?;
         // Keep the same registry read transaction through projection and publication.
@@ -30,7 +123,7 @@ impl App {
                     "Project declaration changed; no view was written",
                 )
             })?;
-        let vcs = version_control(&self.p.root)?;
+        let vcs = version_control(&self.p.root, VIEW_PATH)?;
         let (target, before) = self.p.read_overview_target(node.node_id).map_err(|e| {
             if apply.is_some() && e.code == "view_conflict" {
                 err(
@@ -58,20 +151,13 @@ impl App {
             }
             ("unchanged", before)
         } else {
-            let time = DateTime::<Utc>::from_timestamp(issued, 0)
-                .ok_or_else(|| err("invalid_input", "Invalid snapshot time"))?
-                .to_rfc3339_opts(SecondsFormat::Secs, true);
-            let body = format!("{body}{TIME}{time}\n");
-            (
-                "create",
-                format!("{MARKER}{} -->\n{body}", hash(body.as_bytes())),
-            )
+            ("create", snapshot(&body, issued)?)
         };
         let details = json!({
             "path": VIEW_PATH,
             "change": change,
             "version_control": vcs,
-            "local_copy_notice": "Confirm that sync and backup rules protect this local snapshot. It can remain after access is revoked.",
+            "local_copy_notice": COPY_NOTICE,
             "state_sha256": hash(json!([node, mount, target]).to_string().as_bytes()),
             "after": after,
         });
@@ -98,7 +184,7 @@ pub(crate) fn managed_content(text: &str) -> Option<&str> {
     Some(content)
 }
 
-fn render(overview: &Overview) -> String {
+pub(crate) fn render(overview: &Overview) -> String {
     let mut body = String::from(
         "# ACF local overview\n\nLocal snapshot. It may be stale. Run `acf overview --json` for current results.\n\n| Record type | State | Visible | Needs review | Review unchecked | Scan complete |\n| --- | --- | ---: | ---: | ---: | --- |\n",
     );
@@ -127,7 +213,7 @@ fn render(overview: &Overview) -> String {
     body
 }
 
-fn version_control(root: &Path) -> Result<&'static str> {
+pub(crate) fn version_control(root: &Path, path: &str) -> Result<&'static str> {
     let blocked = || {
         err(
             "view_vcs_unverified",
@@ -185,12 +271,12 @@ fn version_control(root: &Path) -> Result<&'static str> {
         "--cached",
         "-z",
         "--",
-        ":(icase,literal).acf/local/overview.md",
+        &format!(":(icase,literal){path}"),
     ])?;
     if !tracked.status.success() || !tracked.stdout.is_empty() {
         return Err(blocked());
     }
-    let ignored = run(&["check-ignore", "--quiet", "--no-index", "--", VIEW_PATH])?;
+    let ignored = run(&["check-ignore", "--quiet", "--no-index", "--", path])?;
     if !ignored.status.success() {
         return Err(blocked());
     }

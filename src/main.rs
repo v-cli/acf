@@ -1,9 +1,10 @@
 //! Thin CLI adapter; the same runtime operations serve people and agent tools.
+mod activation;
 mod managed;
 mod notices;
 mod update;
 use acf_core::{Result, err, filename};
-use acf_runtime::{App, ObservedRun, Roots};
+use acf_runtime::{App, InitOptions, ObservedRun, Roots};
 use chrono::{NaiveDate, Utc};
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
@@ -16,6 +17,10 @@ use uuid::Uuid;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const RESOURCES: &[(&str, &str)] = &[
     ("skill", include_str!("../resources/skills/acf/SKILL.md")),
+    (
+        "pi-receipts",
+        include_str!("../integrations/pi/acf-receipts.ts"),
+    ),
     (
         "fact",
         include_str!("../resources/templates/memory/fact.md.tmpl"),
@@ -80,8 +85,11 @@ enum Command {
         /// Diagnose declaration, mount and instruction status without opening private records or writing files.
         #[arg(long)]
         explain: bool,
-        /// Preview writing .acf/status.local.md (requires a valid project declaration).
+        /// Check activation, policy and local overview status without opening private records.
         #[arg(long, conflicts_with = "explain")]
+        runtime: bool,
+        /// Preview writing .acf/status.local.md (requires a valid project declaration).
+        #[arg(long, conflicts_with_all = ["explain", "runtime"])]
         write_summary: bool,
         /// Also disclose active project-relative grant paths in the summary.
         #[arg(long, requires = "write_summary")]
@@ -96,8 +104,20 @@ enum Command {
     /// Summarize visible private tasks, memories and runs (read-only by default).
     Overview {
         /// Preview creating a local Markdown overview; never replace an existing file.
-        #[arg(long, conflicts_with_all = ["host_binding", "expect_host_binding"])]
+        #[arg(long, group = "overview_writer", conflicts_with_all = ["host_binding", "expect_host_binding"])]
         write_view: bool,
+        /// Preview installing local grant generation tracking; no file publication.
+        #[arg(long, group = "overview_writer", conflicts_with_all = ["write_view", "write_version", "check_view", "latest_version", "host_binding", "expect_host_binding"])]
+        prepare_versions: bool,
+        /// Preview creating one new versioned local overview; never replace a file.
+        #[arg(long, group = "overview_writer", conflicts_with_all = ["write_view", "check_view", "latest_version", "host_binding", "expect_host_binding"])]
+        write_version: bool,
+        /// Locate the latest confirmed version without writing or returning its body.
+        #[arg(long, conflicts_with_all = ["write_view", "check_view", "host_binding", "expect_host_binding"])]
+        latest_version: bool,
+        /// Compare a fixed local overview with live aggregate counts without writing.
+        #[arg(long, conflicts_with_all = ["write_view", "host_binding", "expect_host_binding"])]
+        check_view: bool,
         /// Return only a read-only binding to this workspace and current mount.
         #[arg(long, conflicts_with = "expect_host_binding")]
         host_binding: bool,
@@ -105,7 +125,7 @@ enum Command {
         #[arg(long)]
         expect_host_binding: Option<String>,
         /// Apply only the exact reviewed view preview.
-        #[arg(long, requires_all = ["write_view", "yes"])]
+        #[arg(long, requires_all = ["overview_writer", "yes"])]
         apply: Option<String>,
         /// Confirm creating the reviewed view; requires --apply.
         #[arg(long, requires = "apply")]
@@ -114,12 +134,16 @@ enum Command {
     /// Inspect a fixed local Markdown snapshot before manual cleanup.
     #[command(subcommand)]
     Snapshot(Snapshot),
+    /// Manage separately approved automatic versioned views (Linux).
+    #[cfg(target_os = "linux")]
+    #[command(subcommand)]
+    ViewAuto(ViewAuto),
     /// Identify project files to consider before granting access.
     Inspect,
-    /// Set up a project with default read grants and project instructions.
+    /// Set up a project with default read grants, instructions, and optional local views.
     #[command(
-        long_about = "Initialize the current project (or --project), register a local mount, and install project instructions in AGENTS.md (like acf on). Use --no-instructions to leave AGENTS.md untouched. Without confirmation, no changes are made.\n\nDefault read grants: README.md, docs/, and .docs/. Files and folders need not exist yet and are not created. Use context build --path to select a file inside a granted folder; ACF does not scan it.",
-        after_help = "Quick setup: acf init --yes\nReview first: acf init --preview --json, then acf init --apply <token> --yes\nReview grants: acf status --json\nAdd a grant: acf node attach --source README.md --source docs/ --source .docs/ --source path/to/file.md --json\n  Attach replaces all grants. Keep all existing --source and --rule entries you still need.\n  Apply the reviewed list by repeating it with --apply <token> --yes. See acf node attach --help."
+        long_about = "Initialize the current project (or --project), register a local mount, and install project instructions in AGENTS.md (like acf on). Use --no-instructions to leave AGENTS.md untouched. Without confirmation, no changes are made.\n\nDefault read grants: README.md, docs/, and .docs/. Files and folders need not exist yet and are not created. On Linux, --with-overview creates an English initial snapshot and --prepare-versions prepares version tracking. These options do not approve capture, private saves, automatic publication or sharing. Use context build --path to select a file inside a granted folder; ACF does not scan it.",
+        after_help = "Quick setup: acf init --yes\nLinux setup with an initial view: acf init --with-overview --yes\nReview first: acf init --preview --json, then acf init --apply <token> --yes (repeat the selected options)\nReview grants: acf status --json\nAdd a grant: acf node attach --source README.md --source docs/ --source .docs/ --source path/to/file.md --json\n  Attach replaces all grants. Keep all existing --source and --rule entries you still need.\n  Apply the reviewed list by repeating it with --apply <token> --yes. See acf node attach --help."
     )]
     Init {
         /// Show the proposed declaration, grants, and instruction changes without writing.
@@ -128,6 +152,12 @@ enum Command {
         /// Do not install or change project instructions.
         #[arg(long)]
         no_instructions: bool,
+        /// Create an English .acf/local/overview.md without replacing any file (Linux).
+        #[arg(long)]
+        with_overview: bool,
+        /// Prepare local version tracking without authorizing publication (Linux).
+        #[arg(long)]
+        prepare_versions: bool,
         #[command(flatten)]
         write: SwitchArgs,
     },
@@ -142,7 +172,7 @@ enum Command {
     /// Manage the optional English ACF block in project agent instructions.
     #[command(subcommand)]
     Instructions(Instructions),
-    /// Preview and confirm installation of project instructions; does not attach a mount.
+    /// Manage project instructions and show optional setup steps in a terminal; never attach a mount.
     On {
         #[command(flatten)]
         policy: InstructionPolicy,
@@ -169,6 +199,22 @@ enum Command {
     /// Create, inspect, or restore explicit local snapshots of private records.
     #[command(subcommand)]
     Backup(Backup),
+}
+#[cfg(target_os = "linux")]
+#[derive(Subcommand)]
+enum ViewAuto {
+    /// Read the current local authorization without writing.
+    Status,
+    /// Preview a ten-minute, eight-version local view authorization.
+    Enable {
+        /// Select which freshly committed, reviewed private records trigger publication. Repeatable.
+        #[arg(long, required = true, value_parser = ["tasks", "runs", "memories"])]
+        after: Vec<String>,
+        #[command(flatten)]
+        write: Apply,
+    },
+    /// Preview stopping future automatic publication without deleting any files.
+    Stop(Apply),
 }
 #[derive(Subcommand)]
 enum Snapshot {
@@ -303,9 +349,47 @@ enum Context {
     Build(Query),
     /// Show selection reasons without returning the source text.
     Explain(Query),
+    /// Read one granted source in UTF-8 pages alongside unsplit required rules.
+    Page {
+        #[arg(long)]
+        goal: String,
+        #[arg(long)]
+        path: String,
+        #[arg(long, default_value_t = 16384)]
+        budget: usize,
+        /// Continue using next_cursor from the previous page of this source and goal.
+        #[arg(long)]
+        cursor: Option<String>,
+    },
 }
 #[derive(Subcommand)]
 enum Task {
+    /// Return the only current visible checkpoint, or explain why a choice or review is needed.
+    Resolve {
+        /// Also review the latest separately approved success report for this task.
+        #[arg(long)]
+        include_progress: bool,
+        /// Restrict the read to this exact workspace and mount snapshot.
+        #[arg(long)]
+        expect_host_binding: Option<String>,
+    },
+    /// Preview or apply a private first checkpoint for a stable host event (no task ID required).
+    Start {
+        /// Unique opaque event UUID. Keep it unchanged on retry.
+        #[arg(long)]
+        event: Uuid,
+        /// Binding from overview --host-binding in this working copy.
+        #[arg(long)]
+        expect_host_binding: String,
+        #[arg(long)]
+        goal: String,
+        #[arg(long)]
+        next: Vec<String>,
+        #[arg(long)]
+        source: Vec<String>,
+        #[command(flatten)]
+        write: Apply,
+    },
     /// Save a new checkpoint or replace one at the expected revision.
     Checkpoint {
         #[arg(long, requires = "expected")]
@@ -330,6 +414,9 @@ enum Task {
         /// Current positive revision of the selected checkpoint.
         #[arg(long)]
         expected: u64,
+        /// Only prepare or apply changes under this workspace and grant snapshot.
+        #[arg(long)]
+        expect_host_binding: Option<String>,
         /// Append this exact action if absent. Repeat for several actions.
         #[arg(long)]
         add_next: Vec<String>,
@@ -401,6 +488,9 @@ enum Memory {
     Propose {
         #[command(flatten)]
         note: Note,
+        /// Restrict preview, duplicate lookup and application to the approved mount snapshot.
+        #[arg(long)]
+        expect_host_binding: Option<String>,
         /// Granted project source; repeat to cite more than one.
         #[arg(long, required = true)]
         source: Vec<String>,
@@ -479,6 +569,29 @@ enum Run {
         #[arg(long)]
         expect_host_binding: String,
     },
+    /// Review one reported success against current evidence. Never auto-approved by failure capture.
+    CaptureSuccess {
+        #[arg(long)]
+        task: Uuid,
+        #[arg(long)]
+        expected: u64,
+        #[arg(long)]
+        expect_host_binding: String,
+        /// Stable opaque session UUID; do not pass a raw conversation ID.
+        #[arg(long)]
+        session: Uuid,
+        /// Stable UUID of the completed work event, not the review request.
+        #[arg(long)]
+        event: Uuid,
+        /// Reviewed single-line report, not tool output (512 bytes maximum).
+        #[arg(long)]
+        summary: String,
+        /// Checked, granted evidence path. Supply one to four files.
+        #[arg(long, required = true)]
+        source: Vec<String>,
+        #[command(flatten)]
+        write: Apply,
+    },
     /// Preview saving one observed Pi failure, or apply the exact approved preview.
     CaptureFailures {
         #[arg(long)]
@@ -529,6 +642,7 @@ fn capabilities() -> Value {
         ("doc name", "none"),
         ("status", "none"),
         ("status --explain", "none"),
+        ("status --runtime", "none"),
         ("status --write-summary", "project"),
         ("overview", "none"),
         ("overview --host-binding", "none"),
@@ -536,9 +650,27 @@ fn capabilities() -> Value {
         #[cfg(target_os = "linux")]
         ("overview --write-view", "project"),
         #[cfg(target_os = "linux")]
+        ("overview --check-view", "none"),
+        #[cfg(target_os = "linux")]
+        ("overview --prepare-versions", "local"),
+        #[cfg(target_os = "linux")]
+        ("overview --write-version", "project"),
+        #[cfg(target_os = "linux")]
+        ("overview --latest-version", "none"),
+        #[cfg(target_os = "linux")]
+        ("view-auto status", "none"),
+        #[cfg(target_os = "linux")]
+        ("view-auto enable", "local"),
+        #[cfg(target_os = "linux")]
+        ("view-auto stop", "local"),
+        #[cfg(target_os = "linux")]
         ("snapshot review", "none"),
         ("inspect", "none"),
         ("init", "project"),
+        #[cfg(target_os = "linux")]
+        ("init --with-overview", "project"),
+        #[cfg(target_os = "linux")]
+        ("init --prepare-versions", "project"),
         ("instructions status", "none"),
         ("instructions install", "project"),
         ("instructions remove", "project"),
@@ -554,12 +686,19 @@ fn capabilities() -> Value {
         ("node detach", "local"),
         ("context build", "none"),
         ("context explain", "none"),
+        ("context page", "none"),
         ("task checkpoint", "local"),
+        ("task start", "local"),
+        ("task resolve", "none"),
+        ("task resolve --expect-host-binding", "none"),
+        ("task resolve --include-progress", "none"),
         ("task amend-next", "local"),
+        ("task amend-next --expect-host-binding", "local"),
         ("task resume", "none"),
         ("task list", "none"),
         ("memory add", "local"),
         ("memory propose", "local"),
+        ("memory propose --expect-host-binding", "local"),
         ("memory share-new", "project"),
         #[cfg(windows)]
         ("memory share-update", "project"),
@@ -568,6 +707,7 @@ fn capabilities() -> Value {
         ("run record", "local"),
         ("run capture-target", "none"),
         ("run capture-failures", "local"),
+        ("run capture-success", "local"),
         ("run export", "project"),
         ("run show", "none"),
         ("run list", "none"),
@@ -577,9 +717,21 @@ fn capabilities() -> Value {
     ];
     let preview_apply = [
         "init",
+        #[cfg(target_os = "linux")]
+        "init --with-overview",
+        #[cfg(target_os = "linux")]
+        "init --prepare-versions",
         "status --write-summary",
         #[cfg(target_os = "linux")]
         "overview --write-view",
+        #[cfg(target_os = "linux")]
+        "overview --prepare-versions",
+        #[cfg(target_os = "linux")]
+        "overview --write-version",
+        #[cfg(target_os = "linux")]
+        "view-auto enable",
+        #[cfg(target_os = "linux")]
+        "view-auto stop",
         "instructions install",
         "instructions remove",
         "on",
@@ -588,12 +740,16 @@ fn capabilities() -> Value {
         "node restore-declaration",
         "node attach",
         "node detach",
+        "task start",
         "task amend-next",
+        "task amend-next --expect-host-binding",
         "memory propose",
+        "memory propose --expect-host-binding",
         "memory share-new",
         #[cfg(windows)]
         "memory share-update",
         "run capture-failures",
+        "run capture-success",
         "run export",
         "backup create",
         "backup restore",
@@ -625,20 +781,10 @@ fn switch_instructions(
 
         {
             let mut out = stdout.lock();
-            write!(
-                out,
-                "Proposed change:\n{:#}\nApply this change? [y/N] ",
-                preview["details"]
-            )
-            .and_then(|_| out.flush())
-            .map_err(|e| err("terminal_io", e.to_string()))?;
+            writeln!(out, "Proposed change:\n{:#}", preview["details"])
+                .map_err(|e| err("terminal_io", e.to_string()))?;
         }
-        let mut answer = String::new();
-        stdin
-            .read_line(&mut answer)
-            .map_err(|e| err("terminal_io", e.to_string()))?;
-        let answer = answer.trim();
-        if !answer.eq_ignore_ascii_case("y") && !answer.eq_ignore_ascii_case("yes") {
+        if !activation::confirm_prompt("Apply this change?")? {
             return Ok(json!({"operation":preview["operation"],"applied":false,"cancelled":true}));
         }
     }
@@ -652,14 +798,16 @@ fn switch_instructions(
     })?;
     app.instructions_change(install, policy, Some(token))
 }
-fn init_project(app: &App, install_instructions: bool, write: SwitchArgs) -> Result<Value> {
-    let mut result = app.init_project(install_instructions, write.apply.as_deref())?;
+fn init_project(app: &App, options: InitOptions, write: SwitchArgs) -> Result<Value> {
+    let mut result = app.init_project(&options, write.apply.as_deref())?;
     if write.yes && write.apply.is_none() {
         let token = result["preview_token"].as_str().unwrap();
-        result = app.init_project(install_instructions, Some(token))?;
+        result = app.init_project(&options, Some(token))?;
     }
     result["next_steps"] = json!({
         "status": "acf status --json",
+        "runtime": "acf status --runtime --json",
+        "host": "In Pi, review and register the matching optional adapter, then use /acf-capture status. Initialization does not start capture or authorize private saves.",
         "attach_help": "acf node attach --help",
         "add_grant_example": "acf node attach --source README.md --source docs/ --source .docs/ --source path/to/file.md --json",
         "apply": "Attach replaces all grants. Retain existing --source and --rule entries, then repeat the reviewed command with --apply <token> --yes.",
@@ -681,19 +829,27 @@ fn dispatch(cli: Cli) -> Result<Value> {
     if let Command::Update(args) = cli.command {
         return managed::execute(args, &cli.project);
     }
+    #[cfg(target_os = "linux")]
+    let is_view_auto = matches!(&cli.command, Command::ViewAuto(_));
+    #[cfg(not(target_os = "linux"))]
+    let is_view_auto = false;
     if !cli.json
         && !cli.non_interactive
+        && !is_view_auto
         && !matches!(
             &cli.command,
             Command::Capabilities
                 | Command::Version
                 | Command::Init { .. }
                 | Command::Status { explain: true, .. }
+                | Command::Status { runtime: true, .. }
                 | Command::Status {
                     write_summary: true,
                     ..
                 }
                 | Command::Overview { .. }
+                | Command::Context(Context::Page { .. })
+                | Command::Task(Task::Resolve { .. } | Task::Start { .. })
                 | Command::Snapshot(_)
                 | Command::Node(Node::RestoreDeclaration(_))
                 | Command::Backup(_)
@@ -709,7 +865,13 @@ fn dispatch(cli: Cli) -> Result<Value> {
             return RESOURCES
                 .iter()
                 .find(|r| r.0 == name)
-                .map(|r| json!({"name":r.0,"content":r.1}))
+                .map(|r| {
+                    let mut resource = json!({"name":r.0,"content":r.1});
+                    if r.0 == "pi-receipts" {
+                        resource["sha256"] = json!(acf_core::hash(r.1.as_bytes()));
+                    }
+                    resource
+                })
                 .ok_or_else(|| err("not_found", "Unknown resource"));
         }
         Command::Doc(Doc::Name {
@@ -743,6 +905,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
     let a = App::open(&cli.project)?;
     match cli.command {
         Command::Status { explain: true, .. } => Ok(a.status_explain()),
+        Command::Status { runtime: true, .. } => Ok(activation::report(&a)),
         Command::Status {
             write_summary: true,
             include_grant_paths,
@@ -756,6 +919,50 @@ fn dispatch(cli: Cli) -> Result<Value> {
             "schema": "acf.overview-host-binding", "schema_version": 1,
             "binding": a.overview_host_binding()?,
         })),
+        #[cfg(target_os = "linux")]
+        Command::Overview {
+            check_view: true, ..
+        } => a.check_overview_view(),
+        #[cfg(not(target_os = "linux"))]
+        Command::Overview {
+            check_view: true, ..
+        } => Err(err(
+            "unsupported",
+            "Local overview comparison is not supported on this platform",
+        )),
+        #[cfg(target_os = "linux")]
+        Command::Overview {
+            prepare_versions: true,
+            apply,
+            ..
+        } => a.prepare_versions(apply.as_deref()),
+        #[cfg(target_os = "linux")]
+        Command::Overview {
+            write_version: true,
+            apply,
+            ..
+        } => a.write_overview_version(apply.as_deref()),
+        #[cfg(target_os = "linux")]
+        Command::Overview {
+            latest_version: true,
+            ..
+        } => a.latest_overview_version(),
+        #[cfg(not(target_os = "linux"))]
+        Command::Overview {
+            prepare_versions: true,
+            ..
+        }
+        | Command::Overview {
+            write_version: true,
+            ..
+        }
+        | Command::Overview {
+            latest_version: true,
+            ..
+        } => Err(err(
+            "unsupported",
+            "Versioned views are not supported on this platform",
+        )),
         Command::Overview {
             write_view: false,
             expect_host_binding,
@@ -782,20 +989,43 @@ fn dispatch(cli: Cli) -> Result<Value> {
             "unsupported",
             format!("Local {target} snapshot review is not supported on this platform"),
         )),
+        #[cfg(target_os = "linux")]
+        Command::ViewAuto(ViewAuto::Status) => a.overview_auto_status(),
+        #[cfg(target_os = "linux")]
+        Command::ViewAuto(ViewAuto::Enable { after, write }) => a.enable_overview_auto(
+            &after.iter().map(String::as_str).collect::<Vec<_>>(),
+            write.apply.as_deref(),
+        ),
+        #[cfg(target_os = "linux")]
+        Command::ViewAuto(ViewAuto::Stop(write)) => a.stop_overview_auto(write.apply.as_deref()),
         Command::Inspect => a.inspect(),
         Command::Init {
             no_instructions,
+            with_overview,
+            prepare_versions,
             write,
             ..
-        } => init_project(&a, !no_instructions, write),
-        Command::Instructions(Instructions::Status) => a.instructions_status(),
-        Command::On { policy, switch } => switch_instructions(
+        } => init_project(
             &a,
-            true,
-            policy.policy.as_deref(),
-            switch,
-            cli.json || cli.non_interactive,
+            InitOptions {
+                install_instructions: !no_instructions,
+                with_overview,
+                prepare_versions,
+            },
+            write,
         ),
+        Command::Instructions(Instructions::Status) => a.instructions_status(),
+        Command::On { policy, switch } => {
+            let machine = cli.json || cli.non_interactive;
+            let guided =
+                !machine && !switch.yes && io::stdin().is_terminal() && io::stdout().is_terminal();
+            let result = switch_instructions(&a, true, policy.policy.as_deref(), switch, machine)?;
+            if guided {
+                activation::guide(&a, result)
+            } else {
+                Ok(result)
+            }
+        }
         Command::Off(switch) => {
             switch_instructions(&a, false, None, switch, cli.json || cli.non_interactive)
         }
@@ -836,9 +1066,36 @@ fn dispatch(cli: Cli) -> Result<Value> {
             let explain = matches!(c, Context::Explain(_));
             let q = match c {
                 Context::Build(q) | Context::Explain(q) => q,
+                Context::Page {
+                    goal,
+                    path,
+                    budget,
+                    cursor,
+                } => return a.context_page(&goal, path, budget, cursor.as_deref()),
             };
             a.context(&q.goal, &q.focus, q.budget, explain, q.task, q.memory)
         }
+        Command::Task(Task::Resolve {
+            expect_host_binding,
+            include_progress,
+        }) => a.resolve_with_options(expect_host_binding.as_deref(), include_progress),
+        Command::Task(Task::Start {
+            event,
+            goal,
+            next,
+            source,
+            expect_host_binding,
+            write,
+        }) => a.start_task(
+            acf_runtime::TaskStart {
+                event,
+                goal,
+                next,
+                sources: source,
+            },
+            &expect_host_binding,
+            write.apply.as_deref(),
+        ),
         Command::Task(Task::Checkpoint {
             task,
             expected,
@@ -861,14 +1118,16 @@ fn dispatch(cli: Cli) -> Result<Value> {
         Command::Task(Task::AmendNext {
             task,
             expected,
+            expect_host_binding,
             add_next,
             remove_next,
             write,
-        }) => a.amend_next(
+        }) => a.amend_next_bound(
             task,
             expected,
             &add_next,
             &remove_next,
+            expect_host_binding.as_deref(),
             write.apply.as_deref(),
         ),
         Command::Task(Task::Resume { id }) => a.read_record("task", id),
@@ -880,12 +1139,14 @@ fn dispatch(cli: Cli) -> Result<Value> {
         Command::Memory(Memory::Propose {
             note,
             source,
+            expect_host_binding,
             write,
-        }) => a.propose_candidate(
+        }) => a.propose_candidate_bound(
             note.kind.name(),
             &note.title,
             &note.body,
             &source,
+            expect_host_binding.as_deref(),
             write.apply.as_deref(),
         ),
         Command::Memory(Memory::ShareNew {
@@ -938,6 +1199,27 @@ fn dispatch(cli: Cli) -> Result<Value> {
             expected,
             expect_host_binding,
         }) => a.capture_target(task, expected, &expect_host_binding),
+        Command::Run(Run::CaptureSuccess {
+            task,
+            expected,
+            expect_host_binding,
+            session,
+            event,
+            summary,
+            source,
+            write,
+        }) => a.capture_success(
+            acf_runtime::SuccessReport {
+                task,
+                expected,
+                session,
+                event,
+                summary,
+                sources: source,
+            },
+            &expect_host_binding,
+            write.apply.as_deref(),
+        ),
         Command::Run(Run::CaptureFailures {
             task,
             expected,
@@ -1007,6 +1289,7 @@ fn main() -> ExitCode {
                 | "node_conflict"
                 | "name_conflict"
                 | "stale_preview"
+                | "stale_cursor"
                 | "instructions_conflict"
                 | "summary_conflict"
                 | "view_conflict"

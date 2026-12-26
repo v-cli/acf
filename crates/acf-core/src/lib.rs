@@ -139,9 +139,19 @@ pub struct Fragment {
     pub text: String,
 }
 #[derive(Debug, Serialize)]
+pub struct BudgetDeferral {
+    pub path: String,
+    pub source_bytes: usize,
+    pub remaining_bytes: usize,
+    pub reason: &'static str,
+    pub next_step: &'static str,
+}
+#[derive(Debug, Serialize)]
 pub struct Bundle {
     pub fragments: Vec<Fragment>,
     pub deferred: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub budget_deferrals: Vec<BudgetDeferral>,
     pub bytes_used: usize,
     pub budget_bytes: usize,
 }
@@ -168,6 +178,7 @@ pub fn plan(inputs: Vec<Input>, goal: &str, focus: &[String], budget: usize) -> 
     let mut out = Bundle {
         fragments: vec![],
         deferred: vec![],
+        budget_deferrals: vec![],
         bytes_used: 0,
         budget_bytes: budget,
     };
@@ -181,6 +192,15 @@ pub fn plan(inputs: Vec<Input>, goal: &str, focus: &[String], budget: usize) -> 
         if i.text.len() > budget - out.bytes_used
             || !(required || explicit || path_hits + text_hits > 0)
         {
+            if explicit {
+                out.budget_deferrals.push(BudgetDeferral {
+                    path: i.grant.path.clone(),
+                    reason: "budget_exceeded",
+                    source_bytes: i.text.len(),
+                    remaining_bytes: budget - out.bytes_used,
+                    next_step: "Increase --budget or use acf context page with the same --goal and this --path for a separate source-only read.",
+                });
+            }
             out.deferred.push(i.grant.path);
             continue;
         }

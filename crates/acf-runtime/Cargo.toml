@@ -18,7 +18,7 @@ dirs = "6"
 rusqlite = { version = "0.32", features = ["bundled"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs", "process", "time"] }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["std", "general", "btrfs", "ioctl"] }
 
 [target.'cfg(windows)'.dependencies]

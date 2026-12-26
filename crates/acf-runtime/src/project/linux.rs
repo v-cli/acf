@@ -12,7 +12,7 @@ use std::{
 use uuid::Uuid;
 #[path = "linux_overview.rs"]
 mod overview_view;
-pub(crate) use overview_view::VIEW_PATH;
+pub(crate) use overview_view::{VIEW_PATH, ViewTarget};
 
 const DIR: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)

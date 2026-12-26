@@ -317,6 +317,56 @@ fn private_candidate_preview_binds_evidence_and_deduplicates_across_processes() 
 }
 
 #[test]
+fn candidate_binding_is_checked_before_preview_duplicate_lookup_and_apply() {
+    let s = Sandbox::new();
+    s.file("README.md", "Source for a private procedure");
+    s.call(&["init", "--yes"], 0);
+    let binding = s.call(&["overview", "--host-binding"], 0);
+    let args = [
+        "memory",
+        "propose",
+        "--expect-host-binding",
+        binding["binding"].as_str().unwrap(),
+        "--kind",
+        "procedure",
+        "--title",
+        "Local check",
+        "--body",
+        "Review the grant list before attaching.",
+        "--source",
+        "README.md",
+    ];
+    let mut other = args;
+    other[3] = "wrong";
+    let original = overview_tree(s.dir.path());
+    let pre = s.call(&args, 0);
+    assert_eq!(pre["details"]["host_binding"], binding["binding"]);
+    let apply = ["--apply", pre["preview_token"].as_str().unwrap(), "--yes"];
+    assert_eq!(s.call(&other, 3)["code"], "host_scope_changed");
+    assert_eq!(
+        s.call(&[&other[..], &apply].concat(), 3)["code"],
+        "host_scope_changed"
+    );
+    assert_eq!(overview_tree(s.dir.path()), original);
+    let saved = s.call(&[&args[..], &apply].concat(), 0);
+    assert_eq!(saved["record_status"], "candidate");
+    assert_eq!(s.call(&args, 0)["status"], "already_present");
+    // The same source is still authorized, but the host binding changed.
+    s.apply(&["node", "attach", "--source", "README.md"]);
+    let after = overview_tree(s.dir.path());
+    for request in [args.to_vec(), [&args[..], &apply].concat()] {
+        let result = s.call(&request, 3);
+        assert_eq!(result["code"], "host_scope_changed");
+        assert!(
+            !result
+                .to_string()
+                .contains(saved["memory_id"].as_str().unwrap())
+        );
+    }
+    assert_eq!(overview_tree(s.dir.path()), after);
+}
+
+#[test]
 fn private_candidate_matches_legacy_records_beyond_list_limit_without_merging() {
     let s = Sandbox::new();
     s.file("README.md", "An exact synthetic quotation.");
@@ -560,6 +610,256 @@ fn task_amend_next_is_approved_bounded_and_preserves_unrelated_fields() {
 }
 
 #[test]
+fn success_is_independently_reviewed_idempotent_and_rechecked_on_resume() {
+    let s = Sandbox::new();
+    s.call(&["init", "--yes"], 0);
+    s.file("README.md", "Task evidence");
+    fs::create_dir(s.project.join("docs")).unwrap();
+    s.file("docs/result.md", "Test evidence");
+    let task = s.call(
+        &[
+            "task",
+            "checkpoint",
+            "--goal",
+            "核对构建说明",
+            "--source",
+            "README.md",
+            "--yes",
+        ],
+        0,
+    );
+    let id = task["task_id"].as_str().unwrap();
+    let binding = s.call(&["overview", "--host-binding"], 0);
+    let bound = binding["binding"].as_str().unwrap();
+    let host = [
+        "task",
+        "resolve",
+        "--include-progress",
+        "--expect-host-binding",
+        bound,
+    ];
+    let args = [
+        "run",
+        "capture-success",
+        "--task",
+        id,
+        "--expected",
+        "1",
+        "--expect-host-binding",
+        bound,
+        "--session",
+        "12345678-1234-4234-8234-123456789abc",
+        "--event",
+        "23456789-1234-4234-8234-123456789abc",
+        "--summary",
+        "空输入检查通过",
+        "--source",
+        "docs/result.md",
+    ];
+    let before = overview_tree(s.dir.path());
+    assert_eq!(s.call(&host, 0)["progress"]["state"], "empty");
+    assert_eq!(s.call(&args[..14], 2)["code"], "invalid_arguments");
+    let mut bad = args;
+    bad[13] = "misleading\nsecond line";
+    assert_eq!(s.call(&bad, 2)["code"], "invalid_input");
+    bad = args;
+    bad[15] = "unapproved.md";
+    assert_eq!(s.call(&bad, 4)["code"], "not_granted");
+    let preview = s.call(&args, 0);
+    assert_eq!(preview["operation"], "run.capture-success");
+    assert_eq!(preview["details"]["action"], args[13]);
+    assert_eq!(preview["details"]["sources"][0]["path"], args[15]);
+    assert_eq!(preview["details"]["task_source_count"], 1);
+    let token = preview["preview_token"].as_str().unwrap();
+    let apply = [&args[..], &["--apply", token, "--yes"]].concat();
+    let mut changed = apply.clone();
+    changed[13] = "different";
+    assert_eq!(s.call(&changed, 3)["code"], "stale_preview");
+    s.file("docs/result.md", "changed");
+    assert_eq!(s.call(&apply, 3)["code"], "stale_preview");
+    s.file("docs/result.md", "Test evidence");
+    assert_eq!(overview_tree(s.dir.path()), before);
+    let project = overview_tree(&s.project);
+    let children = (0..2)
+        .map(|_| {
+            s.command_at(&s.project)
+                .arg("--json")
+                .args(&apply)
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let mut outcomes = Vec::new();
+    for child in children {
+        let out = child.wait_with_output().unwrap();
+        let response: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(response["ok"], true, "{response}");
+        assert_eq!(response["data"]["run_id"], preview["details"]["run_id"]);
+        outcomes.push(response["data"]["status"].as_str().unwrap().to_owned());
+    }
+    outcomes.sort();
+    assert_eq!(outcomes, ["already_saved", "saved"]);
+    let run_id = preview["details"]["run_id"].as_str().unwrap();
+    let run = s.call(&["run", "show", run_id], 0);
+    assert_eq!(run["record"]["outcome"], "succeeded");
+    assert_eq!(run["record"]["sources"].as_array().unwrap().len(), 2);
+    for raw in [args[9], args[11]] {
+        assert!(!run.to_string().contains(raw));
+    }
+    assert_eq!(s.call(&["task", "resume", id], 0)["record"], task);
+    assert_eq!(s.call(&["overview"], 0)["runs"]["visible"], 1);
+    assert_eq!(s.call(&["overview"], 0)["memories"]["visible"], 0);
+    assert_eq!(overview_tree(&s.project), project);
+    assert_eq!(s.call(&changed[..16], 3)["code"], "event_conflict");
+    assert!(s.call(&["task", "resolve"], 0).get("progress").is_none());
+    let current = s.call(&host, 0);
+    assert_eq!(current["progress"]["reported_success"], args[13]);
+    assert!(!current.to_string().contains(args[15]));
+    s.apply(&[
+        "task",
+        "amend-next",
+        "--task",
+        id,
+        "--expected",
+        "1",
+        "--add-next",
+        "Next test",
+    ]);
+    assert_eq!(s.call(&apply, 0)["status"], "already_saved");
+    let mut new = args;
+    new[11] = "98765432-1234-4234-8234-123456789abc";
+    assert_eq!(s.call(&new, 3)["code"], "revision_conflict");
+    let current = s.call(&host, 0);
+    assert_eq!(current["progress"]["task_revision"], 1);
+    assert_eq!(current["record"]["revision"], 2);
+    s.file("docs/result.md", "drift");
+    let stale = s.call(&host, 0);
+    assert_eq!(stale["progress"]["state"], "needs_review");
+    assert!(!stale.to_string().contains(args[13]));
+    s.apply(&["node", "attach", "--source", "README.md"]);
+    assert_eq!(s.call(&host, 3)["code"], "host_scope_changed");
+    let hidden = s.call(&["task", "resolve", "--include-progress"], 0);
+    assert_eq!(hidden["progress"]["state"], "restricted");
+    assert!(!hidden.to_string().contains(run_id));
+    assert!(!hidden.to_string().contains(args[13]));
+}
+
+#[test]
+fn progress_survives_logical_restore_but_not_a_changed_goal_or_stale_latest_report() {
+    let s = Sandbox::new();
+    s.file("README.md", "Task evidence");
+    fs::create_dir(s.project.join("docs")).unwrap();
+    s.file("docs/check.md", "Checked result");
+    s.call(&["init", "--yes"], 0);
+    let task = s.call(
+        &[
+            "task",
+            "checkpoint",
+            "--goal",
+            "Original",
+            "--source",
+            "README.md",
+            "--yes",
+        ],
+        0,
+    );
+    let id = task["task_id"].as_str().unwrap();
+    let resolve = ["task", "resolve", "--include-progress"];
+    let binding = s.call(&["overview", "--host-binding"], 0);
+    s.call(
+        &[
+            "run",
+            "record",
+            "--task",
+            id,
+            "--action",
+            "Legacy success",
+            "--outcome",
+            "succeeded",
+            "--source",
+            "README.md",
+            "--yes",
+        ],
+        0,
+    );
+    assert_eq!(s.call(&resolve, 0)["progress"]["state"], "empty");
+    let capture = |summary: &str, path: &str| {
+        s.apply(&[
+            "run",
+            "capture-success",
+            "--task",
+            id,
+            "--expected",
+            "1",
+            "--expect-host-binding",
+            binding["binding"].as_str().unwrap(),
+            "--session",
+            "12345678-1234-4234-8234-123456789abc",
+            "--event",
+            &uuid::Uuid::new_v4().to_string(),
+            "--summary",
+            summary,
+            "--source",
+            path,
+        ])
+    };
+    capture("Earlier check", "README.md");
+    let latest = capture("Reviewed check", "docs/check.md");
+    let backup = s.apply(&["backup", "create"]);
+    let dest = s.dir.path().join("restored");
+    fs::create_dir_all(dest.join(".acf")).unwrap();
+    fs::create_dir(dest.join("docs")).unwrap();
+    for path in [".acf/node.toml", "README.md", "docs/check.md"] {
+        fs::copy(s.project.join(path), dest.join(path)).unwrap();
+    }
+    s.apply_at(
+        &dest,
+        &[
+            "node",
+            "attach",
+            "--source",
+            "README.md",
+            "--source",
+            "docs/",
+        ],
+    );
+    s.apply_at(
+        &dest,
+        &["backup", "restore", backup["backup_id"].as_str().unwrap()],
+    );
+    let restored = s.at(&dest, &resolve, 0);
+    assert_eq!(restored["progress"]["run_id"], latest["run_id"]);
+    assert_eq!(restored["progress"]["reported_success"], "Reviewed check");
+    fs::write(dest.join("docs/check.md"), "Changed").unwrap();
+    let stale = s.at(&dest, &resolve, 0);
+    assert_eq!(
+        stale["progress"],
+        serde_json::json!({"state":"needs_review"})
+    );
+    s.call(
+        &[
+            "task",
+            "checkpoint",
+            "--task",
+            id,
+            "--expected",
+            "1",
+            "--goal",
+            "Replacement",
+            "--source",
+            "README.md",
+            "--yes",
+        ],
+        0,
+    );
+    let changed = s.call(&resolve, 0);
+    assert_eq!(changed["record"]["goal"], "Replacement");
+    assert_eq!(changed["progress"]["state"], "needs_review");
+    assert!(!changed.to_string().contains("Reviewed check"));
+}
+
+#[test]
 fn observed_failure_is_previewed_and_committed_once_across_processes() {
     let s = Sandbox::new();
     s.file("README.md", "Synthetic evidence");
@@ -761,6 +1061,586 @@ fn observed_failure_is_previewed_and_committed_once_across_processes() {
 
 #[cfg(target_os = "linux")]
 const WRITE_VIEW: &[&str] = &["overview", "--write-view"];
+
+#[cfg(target_os = "linux")]
+#[test]
+fn projected_views_select_run_and_memory_and_stop_at_the_lease_limit() {
+    let s = Sandbox::new();
+    s.file("README.md", "Evidence");
+    s.call(&["init", "--yes"], 0);
+    s.apply(&["overview", "--prepare-versions"]);
+    s.apply(&[
+        "view-auto",
+        "enable",
+        "--after",
+        "runs",
+        "--after",
+        "memories",
+    ]);
+    let status = ["view-auto", "status"];
+    let task = s.call(
+        &[
+            "task",
+            "checkpoint",
+            "--goal",
+            "Synthetic goal",
+            "--source",
+            "README.md",
+            "--yes",
+        ],
+        0,
+    );
+    let binding = s.call(&["overview", "--host-binding"], 0);
+    let args = [
+        "run",
+        "capture-success",
+        "--task",
+        task["task_id"].as_str().unwrap(),
+        "--expected",
+        "1",
+        "--expect-host-binding",
+        binding["binding"].as_str().unwrap(),
+        "--session",
+        "e5c639f0-97ee-47cd-8fb0-e4c0249e0194",
+        "--event",
+        "4e03ecf7-ad76-4469-8f00-6b544d545e46",
+        "--summary",
+        "Synthetic completed check",
+        "--source",
+        "README.md",
+    ];
+    let actual = s.apply(&args);
+    assert_eq!(actual["local_view"]["sequence"], 1);
+    assert_eq!(s.call(&args, 0)["status"], "already_saved");
+    assert_eq!(s.call(&status, 0)["remaining_versions"], 7);
+    for i in 2..=9 {
+        let title = format!("Candidate {i}");
+        let result = s.apply(&[
+            "memory",
+            "propose",
+            "--kind",
+            "procedure",
+            "--title",
+            &title,
+            "--body",
+            "Synthetic reusable step",
+            "--source",
+            "README.md",
+        ]);
+        assert_eq!(result["status"], "saved");
+        if i <= 8 {
+            assert_eq!(result["local_view"]["sequence"], i);
+        } else {
+            assert_eq!(result["local_view"]["state"], "limit_reached");
+        }
+    }
+    assert_eq!(s.call(&status, 0)["remaining_versions"], 0);
+    assert_eq!(s.call(&status, 0)["state"], "limit_reached");
+    assert_eq!(s.call(&["overview", "--latest-version"], 0)["sequence"], 8);
+    assert_eq!(
+        s.call(&["memory", "list"], 0)["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        8
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn outdated_stop_cannot_revoke_a_newly_approved_view_lease() {
+    let s = Sandbox::new();
+    let stop = ["view-auto", "stop"];
+    let enable = ["view-auto", "enable", "--after", "tasks"];
+    s.call(&["init", "--yes"], 0);
+    s.apply(&["overview", "--prepare-versions"]);
+    s.apply(&enable);
+    let obsolete = s.call(&stop, 0)["preview_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    s.apply(&stop);
+    s.apply(&["view-auto", "enable", "--after", "memories"]);
+    let before = overview_tree(s.dir.path());
+    let refused = s.call(&[&stop[..], &["--apply", &obsolete, "--yes"]].concat(), 3);
+    assert_eq!(refused["code"], "stale_preview");
+    let status = s.call(&["view-auto", "status"], 0);
+    assert_eq!(status["state"], "active");
+    assert_eq!(status["triggers"], serde_json::json!(["memories"]));
+    assert_eq!(overview_tree(s.dir.path()), before);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn detached_view_stop_preserves_data_and_never_targets_other_copies() {
+    let s = Sandbox::new();
+    let status = ["view-auto", "status"];
+    let stop = ["view-auto", "stop"];
+    s.call(&["init", "--yes"], 0);
+    s.apply(&["overview", "--prepare-versions"]);
+    s.apply(&["view-auto", "enable", "--after", "tasks"]);
+    s.apply(&["overview", "--write-version"]);
+    let original = overview_tree(&s.project);
+    s.apply(&["node", "detach"]);
+    let detached = s.call(&status, 0);
+    assert_eq!(detached["state"], "authorization_changed");
+    assert_eq!(detached["mount_state"], "detached");
+    let token = s.call(&stop, 0)["preview_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let moved = s.dir.path().join("moved");
+    fs::rename(&s.project, &moved).unwrap();
+    fs::create_dir(&s.project).unwrap();
+    assert_eq!(s.at(&moved, &stop, 1)["code"], "not_attached");
+    assert_eq!(s.call(&status, 3)["code"], "mount_conflict");
+    assert_eq!(
+        s.call(&["view-auto", "stop", "--apply", &token, "--yes"], 3)["code"],
+        "mount_conflict"
+    );
+    fs::remove_dir(&s.project).unwrap();
+    fs::rename(&moved, &s.project).unwrap();
+    s.call(&["view-auto", "stop", "--apply", &token, "--yes"], 0);
+    assert_eq!(
+        s.call(&status, 0),
+        serde_json::json!({"state":"off","mount_state":"detached"})
+    );
+    assert_eq!(overview_tree(&s.project), original);
+    s.apply(&[
+        "node",
+        "attach",
+        "--source",
+        "README.md",
+        "--source",
+        "docs/",
+        "--source",
+        ".docs/",
+    ]);
+    assert_eq!(s.call(&status, 0)["state"], "off");
+    assert_eq!(
+        s.call(&["overview", "--latest-version"], 0)["state"],
+        "authorization_changed"
+    );
+    let external = s.dir.path().join("external");
+    fs::create_dir(&external).unwrap();
+    s.apply_at(&external, &["node", "attach", "--external"]);
+    for args in [status, stop] {
+        assert_eq!(s.at(&external, &args, 1)["code"], "invalid_target");
+    }
+    assert!(!external.join(".acf").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn projected_views_only_follow_fresh_authorized_private_commits() {
+    let s = Sandbox::new();
+    let status = ["view-auto", "status"];
+    let enable = ["view-auto", "enable", "--after", "tasks"];
+    let stop = ["view-auto", "stop"];
+    let latest = ["overview", "--latest-version"];
+    s.file("README.md", "Test evidence");
+    s.call(&["init", "--yes"], 0);
+    assert_eq!(s.call(&status, 0)["state"], "off");
+    assert_eq!(s.call(&enable, 1)["code"], "view_epoch_required");
+    s.apply(&["overview", "--prepare-versions"]);
+    let binding = s.call(&["overview", "--host-binding"], 0);
+    let host = binding["binding"].as_str().unwrap();
+    let start = [
+        "task",
+        "start",
+        "--event",
+        "88b55a00-2dd1-4ee3-b6a7-89b46a24a34a",
+        "--expect-host-binding",
+        host,
+        "--goal",
+        "DO_NOT_DISCLOSE",
+        "--source",
+        "README.md",
+    ];
+    let draft = s.call(&start, 0);
+    let before = overview_tree(s.dir.path());
+    let pending = s.call(&enable, 0);
+    assert_eq!(overview_tree(s.dir.path()), before);
+    s.apply(&stop);
+    assert_eq!(
+        s.call(
+            &[
+                &enable[..],
+                &[
+                    "--apply",
+                    pending["preview_token"].as_str().unwrap(),
+                    "--yes"
+                ]
+            ]
+            .concat(),
+            3
+        )["code"],
+        "stale_preview"
+    );
+    s.apply(&enable);
+    assert_eq!(s.call(&status, 0)["remaining_versions"], 8);
+    assert_eq!(s.call(&enable, 1)["code"], "view_lease_active");
+    let note = s.apply(&[
+        "memory",
+        "propose",
+        "--kind",
+        "fact",
+        "--title",
+        "Not selected",
+        "--body",
+        "Local evidence",
+        "--source",
+        "README.md",
+    ]);
+    assert!(note.get("local_view").is_none());
+    assert_eq!(s.call(&latest, 0)["state"], "missing");
+    assert!(!s.project.join(".acf/local").exists());
+    let args = [
+        &start[..],
+        &["--apply", draft["preview_token"].as_str().unwrap(), "--yes"],
+    ]
+    .concat();
+    let saved = s.call(&args, 0);
+    assert_eq!(saved["status"], "saved");
+    assert_eq!(saved["local_view"]["state"], "published");
+    let first = fs::read_to_string(
+        s.project
+            .join(saved["local_view"]["path"].as_str().unwrap()),
+    )
+    .unwrap();
+    assert!(
+        !first.contains("DO_NOT_DISCLOSE") && !first.contains(saved["task_id"].as_str().unwrap())
+    );
+    let replay = s.call(&args, 0);
+    assert_eq!(replay["status"], "already_saved");
+    assert!(replay.get("local_view").is_none());
+    assert_eq!(s.call(&latest, 0)["sequence"], 1);
+    let task = saved["task_id"].as_str().unwrap();
+    let amend = [
+        "task",
+        "amend-next",
+        "--task",
+        task,
+        "--expected",
+        "1",
+        "--add-next",
+        "Next",
+    ];
+    assert_eq!(s.apply(&amend)["local_view"]["sequence"], 2);
+    let mut update = amend;
+    update[5] = "2";
+    assert_eq!(s.call(&update, 0)["status"], "skipped");
+    update[7] = "Another";
+    let collision = s.project.join(".acf/local/snapshots/overview-r000003.md");
+    fs::write(&collision, "manual edit").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&collision, fs::Permissions::from_mode(0o600)).unwrap();
+    let saved = s.apply(&update);
+    assert_eq!(saved["status"], "updated");
+    assert_eq!(saved["revision"], 3);
+    assert_eq!(
+        saved["local_view"],
+        serde_json::json!({"state":"failed","code":"view_conflict"})
+    );
+    assert_eq!(fs::read_to_string(collision).unwrap(), "manual edit");
+    assert_eq!(
+        s.call(&["task", "resume", task], 0)["record"]["revision"],
+        3
+    );
+    assert_eq!(s.call(&latest, 0)["sequence"], 2);
+    for attach in [
+        &["node", "attach", "--source", "docs/"][..],
+        &[
+            "node",
+            "attach",
+            "--source",
+            "README.md",
+            "--source",
+            "docs/",
+            "--source",
+            ".docs/",
+        ],
+    ] {
+        s.apply(attach);
+    }
+    assert_eq!(s.call(&status, 0)["state"], "authorization_changed");
+    update[5] = "3";
+    update[7] = "After revoke";
+    assert_eq!(
+        s.apply(&update)["local_view"]["state"],
+        "authorization_changed"
+    );
+    s.apply(&stop);
+    update[5] = "4";
+    update[7] = "After stop";
+    assert!(s.apply(&update).get("local_view").is_none());
+    assert_eq!(s.call(&status, 0)["state"], "off");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn versioned_overview_requires_git_exclusion_and_stops_at_its_limit() {
+    let s = Sandbox::new();
+    s.call(&["init", "--yes"], 0);
+    s.apply(&["overview", "--prepare-versions"]);
+    let args = ["overview", "--write-version"];
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .current_dir(&s.project)
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    };
+    git(&["init", "-q"]);
+    assert_eq!(s.call(&args, 1)["code"], "view_vcs_unverified");
+    s.file(".gitignore", "/.acf/local/snapshots/\n");
+    fs::create_dir_all(s.project.join(".acf/local/snapshots")).unwrap();
+    for name in [".acf/local", ".acf/local/snapshots"] {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(s.project.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let path = ".acf/local/snapshots/overview-r000001.md";
+    s.file(path, "Tracked fixture");
+    git(&["add", "-f", "--", path]);
+    fs::remove_file(s.project.join(path)).unwrap();
+    assert_eq!(s.call(&args, 1)["code"], "view_vcs_unverified");
+    git(&["rm", "--cached", "-f", "--", path]);
+    for seq in 1..=64 {
+        assert_eq!(s.apply(&args)["sequence"], seq);
+    }
+    let tree = overview_tree(s.dir.path());
+    assert_eq!(s.call(&args, 1)["code"], "limit");
+    assert_eq!(s.call(&["overview", "--latest-version"], 0)["sequence"], 64);
+    assert_eq!(overview_tree(s.dir.path()), tree);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn versioned_overview_binds_approval_to_generation_and_never_replaces() {
+    let s = Sandbox::new();
+    s.file("README.md", "Test source");
+    s.call(&["init", "--yes"], 0);
+    let prepare = ["overview", "--prepare-versions"];
+    let publish = ["overview", "--write-version"];
+    let latest = ["overview", "--latest-version"];
+    let before = overview_tree(s.dir.path());
+    assert_eq!(s.call(&latest, 0)["state"], "not_prepared");
+    assert_eq!(s.call(&publish, 1)["code"], "view_epoch_required");
+    assert_eq!(s.call(&prepare, 0)["details"]["change"], "install_tracking");
+    assert_eq!(overview_tree(s.dir.path()), before);
+    let project = overview_tree(&s.project);
+    s.apply(&prepare);
+    assert_eq!(s.apply(&prepare)["change"], "unchanged");
+    assert_eq!(overview_tree(&s.project), project);
+    for conflict in [
+        "--write-view",
+        "--prepare-versions",
+        "--latest-version",
+        "--check-view",
+        "--host-binding",
+        "--yes",
+    ] {
+        assert_eq!(
+            s.call(&["overview", "--write-version", conflict], 2)["code"],
+            "invalid_arguments"
+        );
+    }
+    let binding = s.call(&["overview", "--host-binding"], 0);
+    let p = s.call(&publish, 0);
+    s.apply(&["node", "attach", "--source", "README.md"]);
+    s.apply(&[
+        "node",
+        "attach",
+        "--source",
+        "README.md",
+        "--source",
+        "docs/",
+        "--source",
+        ".docs/",
+    ]);
+    assert_eq!(s.call(&["overview", "--host-binding"], 0), binding);
+    assert_eq!(
+        s.call(
+            &[
+                "overview",
+                "--write-version",
+                "--apply",
+                p["preview_token"].as_str().unwrap(),
+                "--yes"
+            ],
+            3
+        )["code"],
+        "stale_preview"
+    );
+    assert_eq!(overview_tree(&s.project), project);
+
+    let first_preview = s.call(&publish, 0);
+    let args = [
+        "overview",
+        "--write-version",
+        "--apply",
+        first_preview["preview_token"].as_str().unwrap(),
+        "--yes",
+    ];
+    let child = s
+        .command_at(&s.project)
+        .arg("--json")
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let other = s
+        .command_at(&s.project)
+        .arg("--json")
+        .args(args)
+        .output()
+        .unwrap();
+    let outcomes = [child.wait_with_output().unwrap(), other];
+    assert_eq!(outcomes.iter().filter(|o| o.status.success()).count(), 1);
+    let first = s
+        .project
+        .join(first_preview["details"]["path"].as_str().unwrap());
+    let bytes = fs::read_to_string(&first).unwrap();
+    assert_eq!(bytes, first_preview["details"]["after"]);
+    assert_eq!(s.call(&latest, 0)["state"], "matches_counts");
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        fs::metadata(&first).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::metadata(first.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+
+    s.call(
+        &["task", "checkpoint", "--goal", "DO_NOT_DISCLOSE", "--yes"],
+        0,
+    );
+    assert_eq!(s.call(&latest, 0)["state"], "stale");
+    let second = s.apply(&publish);
+    let second_file = s.project.join(second["path"].as_str().unwrap());
+    assert_eq!(second["sequence"], 2);
+    assert!(
+        fs::read_to_string(&second_file)
+            .unwrap()
+            .contains("| Task states | Available | 1 |")
+    );
+    assert!(
+        !fs::read_to_string(&second_file)
+            .unwrap()
+            .contains("DO_NOT_DISCLOSE")
+    );
+    assert_eq!(fs::read_to_string(&first).unwrap(), bytes);
+    assert!(!s.project.join(".acf/local/overview.md").exists());
+    fs::write(&second_file, "hand edit").unwrap();
+    assert_eq!(s.call(&latest, 0)["state"], "unrecognized");
+    assert_eq!(s.apply(&publish)["sequence"], 3);
+    assert_eq!(fs::read_to_string(&second_file).unwrap(), "hand edit");
+    let pending = s.call(&publish, 0);
+    let occupied = s.project.join(pending["details"]["path"].as_str().unwrap());
+    fs::write(&occupied, "manual file at the next sequence").unwrap();
+    fs::set_permissions(&occupied, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        s.call(
+            &[
+                "overview",
+                "--write-version",
+                "--apply",
+                pending["preview_token"].as_str().unwrap(),
+                "--yes"
+            ],
+            3
+        )["code"],
+        "stale_preview"
+    );
+    assert_eq!(s.call(&latest, 0)["sequence"], 3);
+    assert_eq!(
+        fs::read_to_string(occupied).unwrap(),
+        "manual file at the next sequence"
+    );
+    s.apply(&["node", "detach"]);
+    s.apply(&[
+        "node",
+        "attach",
+        "--source",
+        "README.md",
+        "--source",
+        "docs/",
+        "--source",
+        ".docs/",
+    ]);
+    let result = s.call(&latest, 0);
+    assert_eq!(result["state"], "authorization_changed");
+    assert!(result.get("path").is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn overview_comparison_distinguishes_stale_from_intact_without_replacing_anything() {
+    let s = Sandbox::new();
+    let args = ["overview", "--check-view"];
+    let compare = |state: &str| {
+        let before = overview_tree(s.dir.path());
+        let result = s.call(&args, 0);
+        assert_eq!(result["schema"], "acf.overview-comparison");
+        assert_eq!(result["state"], state);
+        assert_eq!(result["live"], s.call(&["overview"], 0));
+        assert!(!result.to_string().contains("DO_NOT_DISCLOSE"));
+        assert_eq!(overview_tree(s.dir.path()), before);
+    };
+    assert_eq!(s.call(&args, 1)["code"], "not_attached");
+    s.call(&["init", "--yes"], 0);
+    compare("missing");
+    for other in ["--write-view", "--host-binding", "--yes"] {
+        assert_eq!(
+            s.call(&[&args[..], &[other]].concat(), 2)["code"],
+            "invalid_arguments"
+        );
+    }
+    s.apply(WRITE_VIEW);
+    compare("matches_counts");
+    let task = s.call(
+        &["task", "checkpoint", "--goal", "DO_NOT_DISCLOSE", "--yes"],
+        0,
+    );
+    assert_eq!(
+        s.call(&["snapshot", "review", "overview"], 0)["state"],
+        "intact"
+    );
+    compare("stale");
+    let path = s.project.join(".acf/local/overview.md");
+    fs::rename(&path, path.with_extension("old")).unwrap();
+    s.apply(WRITE_VIEW);
+    s.apply(&[
+        "task",
+        "amend-next",
+        "--task",
+        task["task_id"].as_str().unwrap(),
+        "--expected",
+        "1",
+        "--add-next",
+        "Next",
+    ]);
+    // The aggregate is identical even though the task was edited.
+    compare("matches_counts");
+    fs::write(&path, "DO_NOT_DISCLOSE: hand edited").unwrap();
+    compare("unrecognized");
+    s.apply(&["node", "detach"]);
+    assert_eq!(s.call(&args, 1)["code"], "not_attached");
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        "DO_NOT_DISCLOSE: hand edited"
+    );
+}
 
 #[cfg(target_os = "linux")]
 #[test]
@@ -1314,6 +2194,9 @@ fn overview_labels_bounded_results_as_incomplete() {
     s.apply(&["node", "attach", "--source", "docs/"]);
     let report = s.call(&["overview"], 0);
     assert_eq!(report["tasks"]["state"], "incomplete");
+    let resolution = s.call(&["task", "resolve"], 0);
+    assert_eq!(resolution["state"], "incomplete");
+    assert!(resolution.get("record").is_none());
     assert_eq!(report["tasks"]["complete"], false);
     assert_eq!(report["tasks"]["visible"], 0);
     assert!(report["tasks"]["latest"].is_null());
@@ -1365,6 +2248,41 @@ fn overview_reports_unchecked_evidence_after_source_budget() {
             ))
     );
     assert_eq!(overview_tree(s.dir.path()), before);
+}
+
+#[test]
+fn runtime_status_is_read_only_and_never_infers_host_consent() {
+    let s = Sandbox::new();
+    let status = || s.call(&["status", "--runtime"], 0);
+    let before = overview_tree(s.dir.path());
+    assert_eq!(status()["mount"]["state"], "absent");
+    assert_eq!(status()["local_overview"]["state"], "not_applicable");
+    assert_eq!(overview_tree(s.dir.path()), before);
+    s.call(&["init", "--yes"], 0);
+    let old = s.call(&["status", "--explain"], 0);
+    let before = overview_tree(s.dir.path());
+    let d = status();
+    assert_eq!(d["schema"], "acf.runtime-status");
+    assert_eq!(d["instructions"]["policy"], "read-only");
+    assert_eq!(d["host_events"], "unknown");
+    assert_eq!(d["automatic_saving"], "unknown");
+    #[cfg(target_os = "linux")]
+    assert_eq!(d["local_overview"]["state"], "missing");
+    #[cfg(windows)]
+    assert_eq!(d["local_overview"]["state"], "unsupported");
+    assert_eq!(s.call(&["status", "--explain"], 0), old);
+    for arg in ["--write-summary", "--explain"] {
+        assert_eq!(
+            s.call(&["status", "--runtime", arg], 2)["code"],
+            "invalid_arguments"
+        );
+    }
+    assert_eq!(s.call(&["on", "--yes"], 0)["change"], "unchanged");
+    assert_eq!(overview_tree(s.dir.path()), before);
+    s.call(&["on", "--policy", "private", "--yes"], 0);
+    assert_eq!(status()["automatic_saving"], "unknown");
+    s.apply(&["node", "detach"]);
+    assert_eq!(status()["local_overview"]["state"], "not_applicable");
 }
 
 #[test]
@@ -2356,6 +3274,7 @@ fn quick_init_help_preview_and_defaults() {
             .contains("node attach")
     );
     assert!(s.project.join(".acf/node.toml").exists());
+    assert!(!s.project.join(".acf/local").exists());
     for path in ["README.md", "docs", ".docs"] {
         assert!(!s.project.join(path).exists());
     }
@@ -2394,6 +3313,171 @@ fn quick_init_help_preview_and_defaults() {
         "extra.md",
     ]);
     assert_eq!(attach["mount"]["grants"].as_array().unwrap().len(), 4);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn quick_init_can_apply_reviewed_overview_and_tracking_without_capture() {
+    let s = Sandbox::new();
+    let flags = ["init", "--with-overview", "--prepare-versions"];
+    let before = overview_tree(s.dir.path());
+    let preview = s.call(&[&flags[..], &["--preview"]].concat(), 0);
+    let view = &preview["details"]["local_overview"];
+    let token = preview["preview_token"].as_str().unwrap();
+    assert_eq!(preview["applied"], false);
+    assert_eq!(view["path"], ".acf/local/overview.md");
+    assert_eq!(view["change"], "create");
+    assert_eq!(
+        preview["details"]["version_tracking"]["scope"],
+        "local registry"
+    );
+    assert_eq!(
+        preview["details"]["version_tracking"]["publication_authorized"],
+        false
+    );
+    assert_eq!(overview_tree(s.dir.path()), before);
+    for different in [["init", "--with-overview"], ["init", "--prepare-versions"]] {
+        assert_eq!(
+            s.call(&[&different[..], &["--apply", token, "--yes"]].concat(), 3)["code"],
+            "stale_preview"
+        );
+        assert_eq!(overview_tree(s.dir.path()), before);
+    }
+    let result = s.call(&[&flags[..], &["--apply", token, "--yes"]].concat(), 0);
+    assert_eq!(result["local_overview"]["state"], "created");
+    assert_eq!(result["version_tracking"]["state"], "ready");
+    let file = s.project.join(view["path"].as_str().unwrap());
+    let contents = fs::read_to_string(&file).unwrap();
+    assert_eq!(contents, view["after"].as_str().unwrap());
+    assert_eq!(contents.matches("| Empty | 0 | 0 | 0 | Yes |").count(), 3);
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::metadata(file.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert_eq!(
+        s.call(&["overview", "--check-view"], 0)["state"],
+        "matches_counts"
+    );
+    assert_eq!(
+        s.call(&["overview", "--latest-version"], 0)["state"],
+        "missing"
+    );
+    assert_eq!(s.call(&["view-auto", "status"], 0)["state"], "off");
+    assert_eq!(
+        s.call(&["instructions", "status"], 0)["policy"],
+        "read-only"
+    );
+    assert!(!s.dir.path().join("data/nodes").exists());
+    let saved = overview_tree(s.dir.path());
+    assert_eq!(
+        s.call(&[&flags[..], &["--yes"]].concat(), 3)["code"],
+        "mount_conflict"
+    );
+    assert_eq!(overview_tree(s.dir.path()), saved);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn quick_init_overview_rejects_unsafe_or_changed_targets() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Sandbox::new();
+    s.apply(&["node", "init"]);
+    let flags = ["init", "--with-overview"];
+    let plan = s.call(&[&flags[..], &["--preview"]].concat(), 0);
+    let local = s.project.join(".acf/local");
+    fs::create_dir(&local).unwrap();
+    fs::set_permissions(&local, fs::Permissions::from_mode(0o700)).unwrap();
+    let before = overview_tree(s.dir.path());
+    let apply = [
+        &flags[..],
+        &["--apply", plan["preview_token"].as_str().unwrap(), "--yes"],
+    ]
+    .concat();
+    assert_eq!(s.call(&apply, 3)["code"], "stale_preview");
+    assert_eq!(overview_tree(s.dir.path()), before);
+    let file = local.join("overview.md");
+    fs::write(&file, "Existing file\n").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let before = overview_tree(s.dir.path());
+    assert_eq!(
+        s.call(&[&flags[..], &["--yes"]].concat(), 3)["code"],
+        "view_conflict"
+    );
+    assert_eq!(overview_tree(s.dir.path()), before);
+    fs::remove_file(file).unwrap();
+    let applied = s.call(&[&flags[..], &["--no-instructions", "--yes"]].concat(), 0);
+    assert_eq!(applied["local_overview"]["state"], "created");
+    assert!(!s.project.join("AGENTS.md").exists());
+    assert_eq!(
+        s.call(&["overview", "--latest-version"], 0)["state"],
+        "not_prepared"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn quick_init_overview_requires_exclusion_in_git() {
+    let s = Sandbox::new();
+    assert!(
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&s.project)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let flags = ["init", "--with-overview", "--prepare-versions"];
+    let before = overview_tree(s.dir.path());
+    assert_eq!(
+        s.call(&[&flags[..], &["--yes"]].concat(), 1)["code"],
+        "view_vcs_unverified"
+    );
+    assert_eq!(overview_tree(s.dir.path()), before);
+    s.file(".gitignore", "/.acf/local/\n");
+    let preview = s.call(&[&flags[..], &["--preview"]].concat(), 0);
+    assert_eq!(
+        preview["details"]["local_overview"]["version_control"],
+        "git_ignored_untracked"
+    );
+    let apply = [
+        &flags[..],
+        &[
+            "--apply",
+            preview["preview_token"].as_str().unwrap(),
+            "--yes",
+        ],
+    ]
+    .concat();
+    s.file(".gitignore", "");
+    let before = overview_tree(s.dir.path());
+    assert_eq!(s.call(&apply, 1)["code"], "view_vcs_unverified");
+    assert_eq!(overview_tree(s.dir.path()), before);
+    s.file(".gitignore", "/.acf/local/\n");
+    assert_eq!(s.call(&apply, 0)["local_overview"]["state"], "created");
+    assert_eq!(
+        fs::read_to_string(s.project.join(".gitignore")).unwrap(),
+        "/.acf/local/\n"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn quick_init_refuses_unsupported_local_view_options_without_writing() {
+    let s = Sandbox::new();
+    let before = overview_tree(s.dir.path());
+    for flag in ["--with-overview", "--prepare-versions"] {
+        assert_eq!(s.call(&["init", flag, "--yes"], 1)["code"], "unsupported");
+        assert_eq!(overview_tree(s.dir.path()), before);
+    }
 }
 
 #[test]
@@ -3216,6 +4300,200 @@ fn readonly_until_exact_approval() {
     assert_eq!(s.call(&["bad-command"], 2)["code"], "invalid_arguments");
 }
 #[test]
+fn first_task_replay_and_unambiguous_resume_across_processes() {
+    let s = Sandbox::new();
+    s.file("README.md", "Build instructions");
+    s.call(&["init", "--yes"], 0);
+    let resolve = || s.call(&["task", "resolve"], 0);
+    let binding = s.call(&["overview", "--host-binding"], 0);
+    let args = [
+        "task",
+        "start",
+        "--expect-host-binding",
+        binding["binding"].as_str().unwrap(),
+        "--event",
+        "01234567-89ab-4def-8123-0123456789ab",
+        "--goal",
+        "核对构建说明",
+        "--next",
+        "补空输入用例",
+        "--source",
+        "README.md",
+    ];
+    let baseline = overview_tree(s.dir.path());
+    assert_eq!(resolve()["state"], "empty");
+    let pre = s.call(&args, 0);
+    assert_eq!(pre["applied"], false);
+    let token = pre["preview_token"].as_str().unwrap();
+    let id = pre["details"]["task_id"].as_str().unwrap();
+    let apply = [&args[..], &["--apply", token, "--yes"]].concat();
+    s.file("README.md", "Different instructions");
+    assert_eq!(s.call(&apply, 3)["code"], "stale_preview");
+    s.file("README.md", "Build instructions");
+    let mut different = args;
+    different[7] = "Other goal";
+    assert_eq!(
+        s.call(&[&different[..], &["--apply", token, "--yes"]].concat(), 3)["code"],
+        "stale_preview"
+    );
+    assert_eq!(overview_tree(s.dir.path()), baseline);
+    let mut children = (0..2)
+        .map(|_| {
+            s.command_at(&s.project)
+                .arg("--json")
+                .args(&apply)
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let mut results = vec![];
+    for child in children.drain(..) {
+        let output = child.wait_with_output().unwrap();
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["data"]["task_id"], id);
+        results.push(reply["data"]["status"].as_str().unwrap().to_owned());
+    }
+    results.sort();
+    assert_eq!(results, ["already_saved", "saved"]);
+    assert_eq!(s.call(&different, 3)["code"], "event_conflict");
+    let bound = [
+        "task",
+        "resolve",
+        "--expect-host-binding",
+        binding["binding"].as_str().unwrap(),
+    ];
+    let host = s.call(&bound, 0);
+    assert_eq!(host["host_binding"], binding["binding"]);
+    assert_eq!(
+        host["record"],
+        serde_json::json!({"task_id":id, "revision":1, "goal":"核对构建说明", "next_actions":["补空输入用例"]})
+    );
+    let resolved = resolve();
+    assert_eq!(resolved["state"], "available");
+    assert_eq!(resolved["record"]["task_id"], id);
+    assert_eq!(resolved["record"]["next_actions"][0], "补空输入用例");
+    assert_eq!(s.call(&["overview"], 0)["tasks"]["visible"], 1);
+    let amendment = [
+        "task",
+        "amend-next",
+        "--task",
+        id,
+        "--expected",
+        "1",
+        "--add-next",
+        "Review changes",
+        "--expect-host-binding",
+    ];
+    assert_eq!(
+        s.call(&[&amendment[..], &["wrong"]].concat(), 3)["code"],
+        "host_scope_changed"
+    );
+    s.apply(&[&amendment[..], &[bound[3]]].concat());
+    assert_eq!(s.call(&apply, 3)["code"], "revision_conflict");
+    assert_eq!(resolve()["record"]["revision"], 2);
+    s.file("README.md", "Changed instructions");
+    let stale = resolve();
+    assert_eq!(stale["state"], "needs_review");
+    assert!(stale.get("record").is_none());
+    let host = s.call(&bound, 0);
+    assert_eq!(host["state"], "needs_review");
+    assert!(host.get("record").is_none() && !host.to_string().contains("README.md"));
+    s.apply(&["node", "attach", "--source", "docs/"]);
+    assert_eq!(s.call(&bound, 3)["code"], "host_scope_changed");
+    assert_eq!(s.call(&apply, 3)["code"], "host_scope_changed");
+    assert_eq!(resolve()["state"], "restricted");
+    assert!(!resolve().to_string().contains(id));
+    s.call(&["task", "checkpoint", "--goal", "Other task", "--yes"], 0);
+    assert_eq!(resolve()["record"]["goal"], "Other task");
+    s.apply(&["node", "attach", "--source", "README.md"]);
+    let ambiguous = resolve();
+    assert_eq!(ambiguous["state"], "ambiguous");
+    assert!(ambiguous.get("record").is_none());
+}
+
+#[test]
+fn context_pages_are_bounded_and_bound_to_current_grants_and_bytes() {
+    let s = Sandbox::new();
+    let body = format!("{}\n# B\n", "中".repeat(5909));
+    assert_eq!(body.len(), 17732);
+    s.file("README.md", &body);
+    s.call(&["init", "--yes"], 0);
+    let before = overview_tree(s.dir.path());
+    let build = ["context", "build", "--goal", "test", "--path", "README.md"];
+    let result = s.call(&build, 0);
+    let reason = &result["bundle"]["budget_deferrals"][0];
+    assert_eq!(reason["reason"], "budget_exceeded");
+    assert_eq!(reason["source_bytes"], 17732);
+    assert_eq!(reason["remaining_bytes"], 16384);
+    assert_eq!(
+        s.call(&[&build[..], &["--budget", "32768"]].concat(), 0)["bundle"]["fragments"][0]["text"],
+        body
+    );
+    let page = ["context", "page", "--goal", "test", "--path", "README.md"];
+    let first = s.call(&page, 0);
+    assert_eq!(first["bytes_used"], 16383);
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let next = [&page[..], &["--cursor", cursor]].concat();
+    let edited = cursor.replacen("16383.", "3.", 1);
+    assert_eq!(
+        s.call(&[&page[..], &["--cursor", &edited]].concat(), 3)["code"],
+        "stale_cursor"
+    );
+    let second = s.call(&next, 0);
+    assert_eq!(second["source"], first["source"]);
+    assert_eq!(second["start_byte"], first["end_byte"]);
+    assert!(second["next_cursor"].is_null());
+    assert_eq!(
+        first["text"].as_str().unwrap().to_owned() + second["text"].as_str().unwrap(),
+        body
+    );
+    assert_eq!(
+        s.call(&[&page[..], &["--budget", "2"]].concat(), 4)["code"],
+        "budget_blocked"
+    );
+    assert_eq!(
+        s.call(&[&page[..], &["--cursor", "1.bad"]].concat(), 3)["code"],
+        "stale_cursor"
+    );
+    assert_eq!(overview_tree(s.dir.path()), before);
+    s.file("README.md", "changed");
+    assert_eq!(s.call(&next, 3)["code"], "stale_cursor");
+    s.file("README.md", &body);
+    s.apply(&["node", "attach", "--source", "docs/"]);
+    assert_eq!(s.call(&next, 4)["code"], "not_granted");
+    s.file("AGENTS.md", "rule");
+    s.apply(&[
+        "node",
+        "attach",
+        "--source",
+        "README.md",
+        "--rule",
+        "AGENTS.md",
+    ]);
+    let small = [&page[..], &["--budget", "7"]].concat();
+    let part = s.call(&small, 0);
+    assert_eq!(part["rules"][0]["text"], "rule");
+    assert_eq!(part["text"], "中");
+    assert_eq!(part["bytes_used"], 7);
+    s.file("AGENTS.md", "edit");
+    assert_eq!(
+        s.call(
+            &[
+                &small[..],
+                &["--cursor", part["next_cursor"].as_str().unwrap()]
+            ]
+            .concat(),
+            3
+        )["code"],
+        "stale_cursor"
+    );
+    s.apply(&["node", "attach", "--rule", "README.md"]);
+    assert_eq!(s.call(&page, 4)["code"], "budget_blocked");
+}
+
+#[test]
 fn contextual_checkpoint_across_processes() {
     let s = Sandbox::new();
     s.file("AGENTS.md", "original instructions\r\n");
@@ -3639,6 +4917,80 @@ fn two_writers_one_revision() {
     ];
     codes.sort();
     assert_eq!(codes, [0, 3]);
+}
+#[test]
+fn two_reviewed_next_step_amendments_cannot_overwrite_each_other() {
+    let s = Sandbox::new();
+    s.file("README.md", "Build instructions");
+    s.call(&["init", "--yes"], 0);
+    let binding = s.call(&["overview", "--host-binding"], 0);
+    let binding = binding["binding"].as_str().unwrap();
+    let task = s.apply(&[
+        "task",
+        "start",
+        "--expect-host-binding",
+        binding,
+        "--event",
+        "01234567-89ab-4def-8123-0123456789ab",
+        "--goal",
+        "Check the build",
+        "--source",
+        "README.md",
+    ]);
+    let id = task["task_id"].as_str().unwrap();
+    let plans = ["Review empty input", "Review limits"].map(|next| {
+        let args = [
+            "task",
+            "amend-next",
+            "--task",
+            id,
+            "--expected",
+            "1",
+            "--add-next",
+            next,
+            "--expect-host-binding",
+            binding,
+        ];
+        let plan = s.call(&args, 0);
+        assert_eq!(plan["applied"], false);
+        (next, args, plan)
+    });
+    let children = plans.map(|(next, args, plan)| {
+        let child = s
+            .command_at(&s.project)
+            .arg("--json")
+            .args(args)
+            .args(["--apply", plan["preview_token"].as_str().unwrap(), "--yes"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        (next, child)
+    });
+    let mut winner = None;
+    let mut conflicts = 0;
+    for (next, child) in children {
+        let output = child.wait_with_output().unwrap();
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        if output.status.success() {
+            assert_eq!(reply["ok"], true);
+            assert_eq!(reply["data"]["status"], "updated");
+            assert_eq!(reply["data"]["revision"], 2);
+            assert_eq!(reply["data"]["task_id"], id);
+            assert!(winner.replace(next).is_none());
+        } else {
+            assert_eq!(output.status.code(), Some(3));
+            assert_eq!(reply["ok"], false);
+            assert_eq!(reply["error"]["code"], "revision_conflict");
+            conflicts += 1;
+        }
+    }
+    assert_eq!(conflicts, 1);
+    let record = s.call(&["task", "resume", id], 0);
+    assert_eq!(record["record"]["revision"], 2);
+    assert_eq!(
+        record["record"]["next_actions"],
+        serde_json::json!([winner.unwrap()])
+    );
 }
 #[test]
 fn refuses_overlapping_roots_without_writing() {

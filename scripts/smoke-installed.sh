@@ -22,7 +22,7 @@ apply() { local token; token=$(acf "$@" | jq -er '.data.preview_token'); acf "$@
 acf capabilities | jq -e '.data | .network == true and .networkByDefault == false and ([.commands[] | select(.requiresNetwork) | .name] == ["update --check","update --from","update --online"])' >/dev/null
 if acf update >"$scratch/refused"; then exit 1; else test "$?" -eq 2; fi
 jq -e '.ok == false and .error.code == "invalid_arguments"' "$scratch/refused" >/dev/null
-for name in skill fact decision experience procedure task run report; do acf resource "$name" | jq -e '.data.content | length > 0' >/dev/null; done
+for name in skill pi-receipts fact decision experience procedure task run report; do acf resource "$name" | jq -e '.data.content | length > 0' >/dev/null; done
 acf doc name --keywords NameRules --created-date 20261114 | jq -e '.data.filename == "79738885-NameRules-20261114.md"' >/dev/null
 apply on
 acf instructions status | jq -e '.data.block_version == "v9"' >/dev/null
@@ -40,13 +40,17 @@ apply off
 acf inspect | jq -e '.data.source_candidates | length >= 2' >/dev/null
 acf init | jq -e '.data.init_help | contains("acf init --yes")' >/dev/null
 acf init --yes | jq -e '.data.applied and .data.instructions.state == "installed" and ([.data.mount.grants[].path] == [".docs/","README.md","docs/"])' >/dev/null
+acf status --runtime | jq -e '.data.mount.state == "active" and .data.host_events == "unknown" and .data.local_overview.state == "missing"' >/dev/null
+acf task resolve | jq -e '.data.state == "empty"' >/dev/null
 apply node attach --source Cargo.toml --source README.md --source docs/ --source .docs/ --rule AGENTS.md
 acf context build --goal build | jq -e '.data.bundle.fragments | any(.source.path == "Cargo.toml")' >/dev/null
 id=$(acf task checkpoint --yes --goal 'check manifest' --source Cargo.toml --next 'review installed artifact' | jq -er '.data.task_id')
+acf task resolve | jq -e --arg id "$id" '.data.state == "available" and .data.record.task_id == $id' >/dev/null
 acf index refresh --yes >/dev/null
 rm -rf -- "$ACF_CACHE_HOME"
 printf '\n# fixture change\n' >> Cargo.toml
 acf task resume "$id" | jq -e '.data.needs_review and .data.source_review[0].state == "changed"' >/dev/null
+acf task resolve | jq -e '.data.state == "needs_review" and (.data | has("record") | not)' >/dev/null
 apply node detach
 acf instructions status | jq -e '.data.state == "installed"' >/dev/null
 apply off

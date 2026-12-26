@@ -51,8 +51,8 @@ impl App {
         )
     }
 
-    pub(crate) fn overview_for_mount(&self, mount: &Mount) -> Result<Overview> {
-        let mut result = Overview {
+    pub(crate) fn empty_overview() -> Overview {
+        Overview {
             schema: "acf.overview",
             schema_version: 1,
             record_limit_per_kind: RECORD_LIMIT,
@@ -60,7 +60,11 @@ impl App {
             tasks: empty(),
             memories: empty(),
             runs: empty(),
-        };
+        }
+    }
+
+    pub(crate) fn overview_for_mount(&self, mount: &Mount) -> Result<Overview> {
+        let mut result = Self::empty_overview();
         let Some(db) = self.paths.state(&mount.scope, false, false)? else {
             return Ok(result);
         };

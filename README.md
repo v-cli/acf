@@ -161,11 +161,20 @@ acf init                   # show setup help; no writes
 acf init --preview --json  # inspect the proposed declaration, grants, and instructions
 acf init --yes             # initialize, register a local mount, and install project instructions
 # To apply only a reviewed preview: acf init --apply <token> --yes
+# Linux: optionally create the first overview and prepare version tracking in the same setup.
+acf init --with-overview --prepare-versions --yes
 acf status --explain       # diagnose the declaration, mount, and instructions together
+acf status --runtime       # activation, policy, host uncertainty and local snapshot status
 acf status --json          # review the full current grant list
 ```
 
 `acf status --explain` is a read-only report: it distinguishes an absent, active, detached, conflicting, or unavailable local mount; summarizes grants only for an identity-checked active mount; and reports whether the instruction block is installed without claiming that a host loaded it. It does not open private records, read granted source files, write a project summary, or run optional startup update notices. An unrecognized `.acf/` is never treated as an uninitialized project. With `--explain --json`, `ok: true` means a report was produced, even if a check reports `conflict` or `unavailable`; inspect the individual states and `next_steps`. The original `acf status --json` output and errors are unchanged.
+
+**Linux setup with an overview.** Use `acf init --with-overview --prepare-versions --preview --json` for a single plan, then repeat the same options with `--apply <token> --yes`. `--with-overview` creates `.acf/local/overview.md` using the exact English aggregate preview. It does not replace existing files; Git projects must exclude `/.acf/local/` and keep the destination untracked. Check synchronization and backup settings even outside Git. `--prepare-versions` only prepares revocation tracking in the local registry; it is independent of the overview and does not authorize publishing. Both options are optional; plain `acf init --yes` keeps minimal behavior. Existing mounts should use `acf overview --write-view` and `acf overview --prepare-versions` as needed, not reinitialize.
+
+After applying, check `data.local_overview.state` (when selected) as well as `data.applied`. If the mount was initialized but the snapshot is `failed` or `unknown`, inspect `acf snapshot review overview --json` before retrying the view on its own. The registry and the filesystem are not one transaction. A successful fixed snapshot is point-in-time, not a subscription. Initialization does not create private records, install a host adapter, grant ongoing capture or automatic publishing, or share Markdown. Tasks, runs and private memory candidates are stored in the mount's private database outside the working tree; use `acf overview --json` or the per-kind list commands to inspect them. Only separately approved shared memory and run exports write record content under `.acf/`.
+
+**Only `.acf/node.toml` after minimal setup?** This is the minimal declaration, not an activity log. Use `acf status --runtime --json` for a read-only explanation and next steps. This report does not open private records. On Linux it also checks the fixed local overview on an active declared mount. `intact` is not a freshness check. CLI-only host event and automatic saving states are `unknown`: check the active host session separately. Use `acf overview --json` for actual private counts. Interactive `acf on` now offers an optional one-time English snapshot on supported mounts, even if the instruction block is unchanged. No additional write is authorized by `--yes`.
 
 `acf init` grants read access to `README.md`, `docs/`, and `.docs/`, even if they do not exist yet. It does not create those paths or scan the directories. It also installs the managed block in `AGENTS.md`, just like `acf on`, without changing an existing persistence policy. Use `acf init --no-instructions --yes` to leave the instruction file untouched. If applying a reviewed preview with `--no-instructions`, pass the flag both times. Select a specific file in a granted directory with `acf context build --goal "Review the project docs" --path docs/overview.md`. Directory grants cover eligible text files (including subdirectories) on demand; hidden subpaths, credential paths, and links remain excluded. `index` tracks only individually granted files.
 
@@ -216,20 +225,75 @@ Run `acf overview --json` from the mounted project. It returns `acf.overview` (s
 - `complete: false`: the command inspected only the latest `record_limit_per_kind` records of that type, in stored update order. The counts are lower bounds, not totals.
 - `needs_review`: visible records with changed or unavailable evidence. Evidence reads are bounded and reused by path; `review_unchecked` counts visible records with no known mismatch but at least one check deferred by `source_check_limit`. A complete record scan does not imply every source was checked.
 
-### Observe live ACF receipts in Pi (optional)
+### Read a long source without losing its boundaries
 
-From an ACF source checkout, build the CLI and explicitly load the repository's [Pi extension](integrations/pi/acf-receipts.ts). For another project, run Pi there and use absolute paths to the trusted binary and extension.
+`context build` and `context explain` keep whole-file selection and `bundle.deferred`. If an explicit target does not fit, check `bundle.budget_deferrals` for `source_bytes`, `remaining_bytes` and a next step. Increase `--budget` (up to 262144 bytes), or request a separate source page:
 
 ```sh
-cargo build --locked
-ACF_PI_BINARY="$PWD/target/debug/acf" pi -e "$PWD/integrations/pi/acf-receipts.ts"
+acf context page --goal 'Review the build' --path README.md --budget 16384 --json
+# Repeat with the same goal and path, adding --cursor <data.next_cursor> until null.
 ```
 
-In Pi TUI or RPC, use `/acf-capture on <task UUID>` and confirm to enable this session's receipts. The UUID labels the task you selected; it does not read or validate a saved task. Use `/acf-capture status` or `/acf-capture off` to inspect or stop capture. The extension reports finalized top-level tool calls and queries live overview counts at completed turns. Observation alone does not save messages, tool details, receipts, ACF records, or a Markdown snapshot. Observation consent expires, does not carry over to another session or branch, and does not authorize any writes. Pi's own session retention settings are separate.
+Each page contains `text`, a half-open byte range `[start_byte,end_byte)`, the **whole-file** fingerprint and required rules. Rules are never split and count against each page's UTF-8 byte budget. `partial` means this page alone is not the whole file. This operation does not include private tasks or memories. Treat `stale_cursor` or a source/grant error as a stop: never concatenate across changed versions. A cursor is not a grant.
+
+### Start and resolve a task without a preselected task ID
+
+For hosts with a **stable, unique event UUID**, `acf task start --event <uuid> --expect-host-binding <binding> --goal <goal> --next <action> --source README.md --json` previews a first private checkpoint. Obtain the binding with `acf overview --host-binding --json`. With permission, review and repeat the same arguments with `--apply <preview_token> --yes`. Reuse the same event and payload after a lost reply. A duplicate first revision returns `already_saved`, mismatched data conflicts, and an advanced revision requires resume instead. This does not subscribe to Pi events or automatically summarize a conversation.
+
+When resuming, `acf task resolve --json` returns the sole visible checkpoint only when its evidence is current. `needs_review` omits the body. For `ambiguous` or `incomplete` (100-record scan limit), ask which task to resume instead of selecting the newest. `empty` and `restricted` are different. Use `task resume <id>` for an explicitly selected task.
+
+### Observe live ACF receipts in Pi (optional)
+
+**Developing in this checkout?** Run `pi` from the ACF repository root. After you review and trust this project in Pi, `.pi/extensions/acf-receipts.ts` loads the in-tree adapter automatically; no global install, `-e`, or `/acf-capture tasks on` is needed for normal TUI startup. On a compatible active mount, Pi offers session-only review of task, progress, and reusable memory proposals. Accepting the offer does not save anything: each write and each disclosure still has its own confirmation. RPC, print, JSON, and `/reload` do not offer startup review. Use `/acf-capture status` to inspect the active mode and `/acf-capture off` to stop it. Use `pi --no-approve` to skip project resources for a launch. If you already installed a global copy, avoid loading both copies in this checkout.
+
+Private candidates approved in Pi are stored in the mount's private ACF data directory, not in the working tree. Inspect them with `acf memory list --json`. Startup does not copy transcripts or tool output, change Pi's session retention, publish records, or generate an overview under `.acf/`. An aggregate project-local overview is a separate opt-in.
+
+**Using ACF in another project?** The adapter is bundled inside builds advertising `pi-receipts` in `capabilities.resources`. No source checkout is needed. From a trusted installation, inspect `acf resource pi-receipts --json`; `data.content` is executable TypeScript and `data.sha256` covers its exact UTF-8 bytes. Review it before enabling. The checksum checks copying, not the publisher. For example, on Linux, stage a copy in a fresh private directory (requires `jq`):
+
+```sh
+stage=$(mktemp -d) || exit 1
+acf resource pi-receipts --json > "$stage/resource.json" &&
+jq -erj 'select(.ok) | .data.content' "$stage/resource.json" > "$stage/acf-receipts.ts" &&
+(cd "$stage" && printf '%s  acf-receipts.ts\n' "$(jq -er .data.sha256 resource.json)" | sha256sum -c -)
+```
+
+Only after successful verification and explicit approval, place that reviewed file as a **new** `acf-receipts.ts` in the chosen Pi profile's `extensions/` directory. The default `~/.pi/agent/extensions/` applies to **all projects**. Do not overwrite existing files. Restart Pi or `/reload`. Use a trusted `acf` on PATH or set `ACF_PI_BINARY` to its absolute path when launching Pi. For a temporary trial instead, run `pi -e "$stage/acf-receipts.ts"` without registering it. A CLI upgrade does not replace a previously copied extension; review and compare its digest again. To disable, stop capture, move only the matching adapter outside the discovery directory and reload.
+
+#### Start or resume a private task without copying a UUID
+
+After registering the matching adapter, use `/acf-capture tasks on` in an idle Pi TUI or RPC session. Confirm local handoff review for this session (up to 30 minutes). This mode and the failure-receipt mode below are mutually exclusive. Inspect with `/acf-capture status` and stop with `/acf-capture off`. Branch changes, reload and session replacement discard the handoff selection and authorization.
+
+1. Ask for a task, for example: “Check the build instructions in README.md and leave the missing test case as the next step.” After substantive work the agent can call the model-only `acf_handoff` tool with `action: start`, a short goal, remaining steps and granted source paths it actually checked. Pi stages a proposal; ACF writes **only after you review and approve the exact change**. A staged tool result is not a save receipt. Look for the private task ID and revision in Pi's notification.
+2. A selected task can be amended via `action: next` with the full remaining list. Only additions and removals are proposed; order-only changes do not count. Changes require individual approval and current evidence. No automatic memory, run, export or Markdown write follows.
+3. In a fresh session enable handoff review again and ask to continue. `action: resume` checks the sole visible checkpoint locally. Only if you separately confirm disclosure does Pi return the goal and next steps to the current model, after rechecking the mount, revision and evidence. No hypotheses, evidence paths or IDs are included in this tool result. Ambiguity, stale evidence, revoked access or incompatible data block automatic selection. Do not substitute another task silently.
+
+The adapter never summarizes a transcript itself. The agent must propose structured fields; an ordinary successful tool call alone is insufficient. Keep fields single-line (up to 512 UTF-8 bytes each, up to four distinct next steps and four distinct sources; at least one source to start). Reject secrets or incorrect content. Pi and its provider may retain tool calls/results, and the local CLI receives proposal arguments for preview. Neither enabling the mode nor approving model disclosure grants ongoing write permission. After an unknown save result, check the reported task with `acf task resume <id> --json` before retrying. A prior copy of the extension must be updated separately from the CLI.
+
+#### Keep a separately reviewed success report (opt-in)
+
+For progress as well as goal and next steps, start with `/acf-capture tasks on --progress` in Pi. If another mode is active, stop it with `/acf-capture off` first. Ordinary `tasks on` does not request, save or restore reports. This requires an adapter and CLI advertising `run capture-success` and `task resolve --include-progress`.
+
+After a meaningful check, the model can propose a one-line `progress` summary with `sources`, either on `start` or using `action: progress` for the selected task. Only a standalone handoff immediately after a completed, clean work turn in the same run is eligible. Pi **asks separately** before saving the success report. Check the summary and files yourself. ACF can detect source drift, not independently prove the reported result. Declining a report keeps the approved task. Saving a report does not update next steps, create memory, or publish a shared note. A separately approved post-commit view session may publish aggregate counts after the run is saved.
+
+For CLI clients, preview `acf run capture-success --task <id> --expected <revision> --expect-host-binding <binding> --session <opaque-uuid> --event <opaque-uuid> --summary <single-line-text> --source <checked-file> --json`. Use one to four granted files, and keep the same session, completed work event and payload on retry. Only after reviewing the preview, repeat with `--apply <token> --yes`. `already_saved` means no new write. Verify unknown results with `acf run show <run-id> --json` instead of inventing a new event. Failure-run approval never applies here.
+
+`acf task resolve --include-progress --json` checks the latest reviewed report for the sole current task within the newest 100 mount runs. `progress.reported_success` is returned only for `available`; `task_revision` is the revision at reporting time, not necessarily today's revision. `empty`, `incomplete`, `needs_review` and `restricted` do not expose the summary. Stale or withheld progress does not hide a still-current task. On a fresh Pi session enable `--progress` again and review the exact model disclosure. Only the summary and its task revision are added to the goal and next steps. See the [progress contract](docs/79738773-20261226-01/03-ReviewedProgress.md) for limits.
+
+#### Review reusable private memory candidates (opt-in)
+
+In a matching Pi adapter, use `/acf-capture tasks on --candidates`, or `/acf-capture tasks on --progress --candidates` for both review options. Stop an existing mode with `/acf-capture off` first. Confirming this mode enables proposals and local duplicate checks, **not** unattended writes. Plain `tasks on` and `--progress` by itself do not enable candidates.
+
+When a reusable fact, decision, experience or procedure is supported by checked sources, the agent can make a separate `acf_handoff` call with `action: candidate`, `kind`, `title`, `body` and `sources`. No task or run is required. Review the full title, body, scope and file fingerprints before accepting. Use concise single lines (title up to 256 UTF-8 bytes, body up to 512) and 1–4 granted relative files. Skip secrets, logs, temporary progress and unsupported claims. Pi may retain tool arguments and the CLI receives them for preview even if you decline.
+
+A new record is private and unverified. Exact matches, including verified records, are left untouched. The CLI checks the current binding via `memory propose --expect-host-binding <binding>` before lookup or apply. A changed file invalidates approval; a fresh proposal with different evidence is not an exact duplicate. Check the local notification for the ID and revision. After a lost reply, inspect private memory before retrying. Nothing is auto-verified, shared or inserted into future model context. See [candidate review](docs/79738773-20261226-01/04-PrivateCandidateReview.md).
+
+#### Observe turns and review failed runs
+
+In Pi TUI or RPC, stop handoff mode with `/acf-capture off` first. Use `/acf-capture on current` and confirm to observe receipts for the sole current task in this mount. The adapter refuses empty, ambiguous, restricted, or stale task results and rechecks the task and revision after confirmation. It does not disclose the task to the model or grant write permission. If your adapter does not recognize `on current`, register the matching bundled version first. The explicit `/acf-capture on <task UUID>` mode remains available; it labels a task without resolving it. Use `/acf-capture status` or `/acf-capture off` to inspect or stop capture. The extension reports finalized top-level tool calls and queries live overview counts at completed turns. Observation alone does not save messages, tool details, receipts, ACF records, or a Markdown snapshot. Observation consent expires, does not carry over to another session or branch, and does not authorize any writes. Pi's own session retention settings are separate.
 
 The adapter uses `overview --host-binding --json` and `overview --expect-host-binding <binding> --json` to scope read-only queries. The binding is a current-state check, not a credential or write authorization. The optional extension was verified with Pi 1.8.0 in offline RPC mode; the normal ACF installation does not install or activate it.
 
-To save one eligible failure from Pi, select an existing checkpoint when enabling capture. After the run settles, use `/acf-capture save <turn> <task revision>` and confirm the individual record. This requires a source build advertising `run capture-failures`. If the result is unknown, reviewing the same turn and revision again in the active capture won't create a duplicate.
+To save one eligible failure, use the review command in the completed-turn receipt and confirm the individual record. With `on current`, `/acf-capture save <turn>` uses the selected revision; if that revision changes, stop and select again rather than saving against a different revision. With an explicit UUID, use `/acf-capture save <turn> <task revision>`. Saving requires a CLI advertising `run capture-failures`. If the result is unknown, reviewing the same turn and revision again in the active capture won't create a duplicate.
 
 To separately approve **automatic private failure runs** for the current Pi session, use `/acf-capture auto on <task revision>` and confirm. The CLI must also advertise `run capture-target`. Approval applies only to future eligible turns on that task and revision, for up to 10 minutes and eight commit attempts. Use `/acf-capture status` to check the remaining scope or `/acf-capture auto off` to stop. Observation alone never authorizes saving. Session approval stores no transcript or tool details and does not authorize task updates, memory candidates, exports, or sharing. See the [private run capture contract](docs/79738779-20261220-01/04-PrivateRunCapture.md).
 
@@ -244,7 +308,53 @@ acf overview --write-view --apply <token> --yes --json
 
 The English snapshot contains counts and scan coverage, not record text, IDs, revisions, or evidence paths. An active, declared mount is required. In a Git worktree the target must be untracked and ignored by repository-local rules, for example with `/.acf/local/` in the project root's `.gitignore`. ACF does not change ignore rules. Check sync and backup settings yourself: a copy may outlast access revocation.
 
-This command only creates a new file. An identical snapshot is left untouched; if it is stale or modified, move it aside before rebuilding or use `acf overview --json` for current results. A failed durability check can mean the file was installed; inspect the target and preview again rather than retrying the old token. ACF does not refresh or remove the snapshot automatically.
+To compare the fixed file with the current English table on Linux, use `acf overview --check-view --json`. Unlike `snapshot review overview`, this read-only comparison requires an active declared mount and queries the private overview. `data.live` contains current aggregate results. `data.state` distinguishes `missing`, `unrecognized` (preserve the file), `stale` (the rendered table differs) and `matches_counts`. Equal counts do **not** prove that records, revisions or grants have not changed. The comparison never returns the old file body or creates, replaces or removes anything. Unsafe targets and unavailable stores are errors, not empty snapshots.
+
+`overview --write-view` only creates a new file. An identical snapshot is left untouched; if it is stale or modified, move it aside before rebuilding or use `acf overview --json` for current results. A failed durability check can mean the file was installed; inspect the target and preview again rather than retrying the old token. ACF does not refresh or remove the snapshot automatically.
+
+### Publish and locate a versioned local overview (optional, Linux)
+
+The fixed `overview.md` is separate and will not be replaced. Prepare version tracking once per local registry, then review and confirm **each** publication:
+
+```sh
+acf overview --prepare-versions --json
+acf overview --prepare-versions --apply <tracking-token> --yes --json
+acf overview --write-version --json
+acf overview --write-version --apply <publication-token> --yes --json
+acf overview --latest-version --json
+```
+
+Preparation adds local SQLite generation tracking without changing grants, enabling a background job, or writing a project file. After preparation, existing supported `node attach` and `node detach` clients also advance the tracked generation. A changed generation invalidates old version previews even if the same grant list later returns. These commands use separate previews and capabilities. Old fixed-view commands and host bindings are unchanged. Direct registry editing or restoring an older registry file is outside this guarantee.
+
+Each successful publication adds a new `.acf/local/snapshots/overview-rNNNNNN.md` with English aggregate counts and scan coverage only. On a Git worktree the exact destination must be untracked and ignored by repository-local rules (for example `/.acf/local/snapshots/`). The same backup and sync cautions apply to every copy. Publication stops after 64 versions per mount; no automatic replacement, cleanup or reset is provided.
+
+`--latest-version` reports only the most recent confirmed publication, not an arbitrary last file on disk. `authorization_changed` withholds its path without deleting that file. `matches_counts` indicates matching statistics, not matching record revisions. An occupied target is preserved; after interrupted publication or `view_durability_unknown`, inspect the exact file from the preview and its registry status before a fresh attempt. Never retry the private write to fix a view. The commands above do not subscribe to Pi or authorize automatic publication.
+
+### Authorize a short post-commit view session (optional, Linux)
+
+After preparing version tracking, preview a separate local authorization. Select only the record types that should trigger publication:
+
+```sh
+acf view-auto enable --after tasks --after runs --after memories --json
+# After reviewing the target, limits and copy risks, repeat the exact selection:
+acf view-auto enable --after tasks --after runs --after memories --apply <token> --yes --json
+acf view-auto status --json
+# To stop early, preview and apply the separate stop:
+acf view-auto stop --json
+acf view-auto stop --apply <stop-token> --yes --json
+```
+
+The authorization is off by default, lasts at most ten minutes (does not survive reboot), and makes at most eight subsequent version slots eligible within the overall 64-version limit. An explicit publication also consumes a version slot. It applies to the selected working copy and current source authorization generation, not all projects or other copies. A mount/grant change invalidates it even if the same list returns. There is no background service. Pi's `/acf-capture off` stops Pi capture; `acf view-auto stop` separately stops this project-local authorization. A commit already in flight may finish before stop acquires the registry lock.
+
+Only a new, successfully applied `task start`, `task amend-next`, `run capture-success`, `run capture-failures`, or `memory propose` in an opted-in category can trigger a view. Previews, skip results, duplicate/replayed results, legacy private writes and failed commits do not trigger it. Enabling the view does not enable or approve any private write, note sharing or cleanup. The output remains an English aggregate version, never a replacement of the fixed `overview.md`.
+
+#### Stop or roll back without deleting data
+
+For a joint review in Pi, `/acf-capture off --with-view` first stops the current Pi capture and then asks separately whether to revoke the working copy's automatic local view authorization. Declining or failing that second step does not restart capture and does not confirm that views stopped. Check `acf view-auto status --json` using the compatible binary before rollback. Ordinary `/acf-capture off` leaves the view authorization alone. `acf off` only manages the project instruction block. None of these actions uninstalls an adapter, detaches the project or removes existing snapshots or private records.
+
+If already detached, `view-auto status` and `view-auto stop` still work from the original declared working copy; they never reattach it or act on a copied or conflicting directory. Before replacing either CLI or adapter, stop both features and confirm the outcomes. Roll back through the installation's supported mechanism only after explicit approval. In a new Pi process, host capture is off; a stopped local view remains off until explicitly enabled again. An older CLI can still read compatible existing records; incompatibility disables the affected integration rather than resetting or migrating records. Stopping will not withdraw copies already made or reliably cancel a commit already in flight; inspect any unknown result before retrying.
+
+Read `data.local_view` independently of the private record receipt. `published` gives the version path; `failed` and `unknown` concern the view only. Pi displays a separate notice. A process interrupted before it can return any receipt may have committed private data; verify the original record, never re-run the private write to repair a view. Use `overview --latest-version` or a fresh, explicit view preview to recover visibility.
 
 ### Save a local status summary (optional)
 
@@ -280,7 +390,7 @@ acf off                     # preview removal and ask for confirmation
 acf instructions status --json
 ```
 
-When both input and output are terminals, review the path, `change`, `before`, and `after` (the block, not the entire file). Enter `y` or `yes` to apply, or press Enter to cancel. If the target state is already satisfied, ACF does not prompt or rewrite the file.
+When both input and output are terminals, review the path, `change`, `before`, and `after` (the block, not the entire file). Enter `y` or `yes` to apply, or press Enter to cancel. If the target state is already satisfied, ACF skips the instruction prompt and does not rewrite the file. After installing or finding the instructions, interactive `on` displays activation diagnostics. On Linux, a missing local overview on an active declared mount offers a separate preview. Only a second explicit confirmation creates that exact snapshot. Declining leaves the instructions as they were at that step. `--yes`, `--apply`, `--json`, `--non-interactive` and redirected calls do not enter this guide. `off` removes instructions, not other processes' capture permissions.
 
 With `--json` or redirected input or output, `on` and `off` only preview by default (`applied: false`). Use `--yes` to generate and apply a fresh preview without prompting, or supply the token from a previous preview to apply only that exact change:
 

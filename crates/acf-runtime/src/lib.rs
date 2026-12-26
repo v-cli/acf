@@ -3,13 +3,22 @@
 compile_error!("ACF supports Linux and Windows");
 mod backup;
 mod candidate;
+mod context_page;
 mod export;
+#[cfg(target_os = "linux")]
+mod grant_epoch;
 mod index;
 mod instructions;
 mod markdown;
 mod memory;
 mod observed_run;
 mod overview;
+mod progress;
+#[cfg(target_os = "linux")]
+mod projection;
+#[cfg(target_os = "linux")]
+mod versioned_view;
+pub use progress::SuccessReport;
 #[cfg(target_os = "linux")]
 mod overview_view;
 mod project;
@@ -23,6 +32,8 @@ mod status;
 mod status_summary;
 mod storage;
 mod task_amend;
+mod task_start;
+pub use task_start::TaskStart;
 #[cfg(windows)]
 mod winfs;
 use acf_core::{
@@ -62,6 +73,21 @@ fn texts(v: &[String]) -> Result<()> {
 pub struct App {
     p: Project,
     paths: Roots,
+}
+
+#[derive(Default)]
+pub struct InitOptions {
+    pub install_instructions: bool,
+    pub with_overview: bool,
+    pub prepare_versions: bool,
+}
+
+#[derive(Default)]
+struct InitExtras {
+    #[cfg(target_os = "linux")]
+    overview: Option<overview_view::InitialOverview>,
+    #[cfg(target_os = "linux")]
+    tracking_installed: Option<bool>,
 }
 impl App {
     pub fn open(path: &Path) -> Result<Self> {
@@ -121,8 +147,18 @@ impl App {
         }
     }
     fn registry(&self, lock: bool) -> Result<Option<Connection>> {
+        self.registry_with_timeout(lock, None)
+    }
+    fn registry_with_timeout(
+        &self,
+        lock: bool,
+        wait: Option<std::time::Duration>,
+    ) -> Result<Option<Connection>> {
         let c = self.paths.registry(lock, false)?;
         if let Some(db) = &c {
+            if let Some(wait) = wait {
+                db.busy_timeout(wait).map_err(storage::db)?;
+            }
             // Hold the grant snapshot through result construction. A revocation cannot
             // commit mid-read. Private writes serialize with grant changes.
             db.execute_batch(if lock { "BEGIN IMMEDIATE" } else { "BEGIN" })
@@ -137,8 +173,15 @@ impl App {
         }
     }
     fn active(&self, lock: bool) -> Result<(Connection, Mount)> {
+        self.active_with_timeout(lock, None)
+    }
+    fn active_with_timeout(
+        &self,
+        lock: bool,
+        wait: Option<std::time::Duration>,
+    ) -> Result<(Connection, Mount)> {
         let c = self
-            .registry(lock)?
+            .registry_with_timeout(lock, wait)?
             .ok_or_else(|| err("not_attached", "Attach this project first"))?;
         let m = self
             .lookup(Some(&c))?
@@ -152,6 +195,23 @@ impl App {
             ));
         }
         Ok((c, m))
+    }
+    fn private_commit_receipt(
+        &self,
+        registry: Connection,
+        mount: &Mount,
+        kind: &str,
+        receipt: Value,
+    ) -> Value {
+        #[cfg(target_os = "linux")]
+        {
+            self.project_after_commit(registry, mount, kind, receipt)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (registry, mount, kind);
+            receipt
+        }
     }
     /// Recognize conventional entry points without reading their bodies or granting access.
     pub fn inspect(&self) -> Result<Value> {
@@ -199,7 +259,15 @@ impl App {
     }
     /// Initialize an unregistered project, attach default read grants, and optionally
     /// install the managed instructions. A declaration left by an interrupted init can be reused.
-    pub fn init_project(&self, install_instructions: bool, apply: Option<&str>) -> Result<Value> {
+    pub fn init_project(&self, options: &InitOptions, apply: Option<&str>) -> Result<Value> {
+        #[cfg(not(target_os = "linux"))]
+        if options.with_overview || options.prepare_versions {
+            return Err(err(
+                "unsupported",
+                "Initialization with local views is only supported on Linux",
+            ));
+        }
+        let issued = Self::preview_time(apply)?;
         let grants = project::grants(&project::DEFAULT_SOURCES.map(String::from), &[])?;
         let prepare = |db: Option<&rusqlite::Connection>| -> Result<_> {
             if self.lookup(db)?.is_some() {
@@ -209,7 +277,8 @@ impl App {
                 ));
             }
             let node = self.p.node()?;
-            let instructions = install_instructions
+            let instructions = options
+                .install_instructions
                 .then(|| self.plan_instructions(true, None))
                 .transpose()?;
             let details = json!({
@@ -219,11 +288,32 @@ impl App {
                 "grants": grants,
                 "instructions": instructions.as_ref().map(|plan| &plan.details),
             });
-            Ok((node, instructions, details))
+            let extras = InitExtras::default();
+            #[cfg(target_os = "linux")]
+            let (extras, details) = {
+                let (mut extras, mut details) = (extras, details);
+                if options.with_overview {
+                    let view =
+                        self.plan_initial_overview(node.as_ref().map(|n| n.node_id), issued)?;
+                    details["local_overview"] = view.details();
+                    extras.overview = Some(view);
+                }
+                if options.prepare_versions {
+                    let ready = grant_epoch::tracking_installed(db)?;
+                    details["version_tracking"] = json!({
+                        "change": if ready {"unchanged"} else {"install_tracking"},
+                        "scope": "local registry", "publication_authorized": false,
+                        "notice": "Prepare grant generation tracking in the local registry. This does not authorize publication or private saves."
+                    });
+                    extras.tracking_installed = Some(ready);
+                }
+                (extras, details)
+            };
+            Ok((node, instructions, details, extras))
         };
         let r = self.registry(false)?;
-        let (_, _, details) = prepare(r.as_deref())?;
-        if let Some(pre) = self.guard("init", &details, apply)? {
+        let (_, _, details, _) = prepare(r.as_deref())?;
+        if let Some(pre) = self.guard_at("init", &details, apply, issued)? {
             return Ok(pre);
         }
         drop(r);
@@ -231,8 +321,12 @@ impl App {
         let tx = c
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(storage::db)?;
-        let (node, instructions, details) = prepare(Some(&tx))?;
-        self.guard("init", &details, apply)?;
+        let (node, instructions, details, _extras) = prepare(Some(&tx))?;
+        self.guard_at("init", &details, apply, issued)?;
+        #[cfg(target_os = "linux")]
+        if _extras.tracking_installed == Some(false) {
+            grant_epoch::install_tracking(&tx)?;
+        }
         let node = match node {
             Some(node) => node,
             None => self.p.init()?,
@@ -251,12 +345,31 @@ impl App {
             grants,
         };
         storage::register(&tx, &self.p, &m)?;
+        #[cfg(target_os = "linux")]
+        if _extras.tracking_installed.is_some() {
+            self.view_epoch(&tx, &m)?;
+        }
         // Do not commit a mount if the reviewed instruction change cannot be applied.
         let instructions = instructions.map(|plan| plan.apply(self)).transpose()?;
         tx.commit().map_err(storage::db)?;
-        Ok(
-            json!({"operation":"init","applied":true,"node":node,"mount":m,"instructions":instructions}),
-        )
+        let result = json!({"operation":"init","applied":true,"node":node,"mount":m,"instructions":instructions});
+        #[cfg(target_os = "linux")]
+        let result = {
+            let mut result = result;
+            drop(c);
+            if let Some(ready) = _extras.tracking_installed {
+                result["version_tracking"] = json!({"state":"ready","change":if ready {"unchanged"} else {"installed"},"publication_authorized":false});
+            }
+            if let Some(plan) = _extras.overview {
+                result["local_overview"] = self.create_initial_overview(&m, plan).unwrap_or_else(|e| {
+                    let state = if e.code == "view_durability_unknown" { "unknown" } else { "failed" };
+                    json!({"state":state,"path":project::VIEW_PATH,"code":e.code,
+                        "next_step":"Initialization succeeded; inspect the target with acf snapshot review overview before previewing acf overview --write-view."})
+                });
+            }
+            result
+        };
+        Ok(result)
     }
     pub fn attach(
         &self,
@@ -379,20 +492,18 @@ impl App {
         }
         Ok(refs)
     }
-    pub fn context(
+    fn context_inputs(
         &self,
+        m: &Mount,
         goal: &str,
         focus: &[String],
         budget: usize,
-        explain: bool,
-        task: Option<Uuid>,
-        memory: Option<Uuid>,
-    ) -> Result<Value> {
+        focused_only: bool,
+    ) -> Result<context_page::Inputs> {
         text(goal, 4096)?;
         if budget > 256 * 1024 {
             return Err(err("limit", "Maximum context body budget is 256 KiB"));
         }
-        let (_lock, m) = self.active(false)?;
         texts(focus)?;
         if focus.iter().any(|f| !project::is_granted(&m.grants, f)) {
             return Err(err("not_granted", "Target not in source grants"));
@@ -425,6 +536,9 @@ impl App {
         }
         for mut g in selected.into_values() {
             g.required |= routed.get(&g.path).copied().unwrap_or(false);
+            if focused_only && !g.required && !focus.contains(&g.path) {
+                continue;
+            }
             match self.p.source(&g.path) {
                 Ok((text, evidence)) => {
                     if g.path == "Cargo.toml" {
@@ -447,6 +561,31 @@ impl App {
                 Err(_) => missing.push(g.path.clone()),
             }
         }
+        Ok(context_page::Inputs {
+            ins,
+            missing,
+            cargo_name,
+            routed,
+            route_source,
+        })
+    }
+    pub fn context(
+        &self,
+        goal: &str,
+        focus: &[String],
+        budget: usize,
+        explain: bool,
+        task: Option<Uuid>,
+        memory: Option<Uuid>,
+    ) -> Result<Value> {
+        let (_lock, m) = self.active(false)?;
+        let context_page::Inputs {
+            ins,
+            missing,
+            cargo_name,
+            routed,
+            route_source,
+        } = self.context_inputs(&m, goal, focus, budget, false)?;
         // Manifest evidence influences selection on build/test/package tasks, not just the banner.
         let mut targets = focus.to_vec();
         targets.extend(routed.keys().cloned());

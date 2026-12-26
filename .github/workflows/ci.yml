@@ -20,5 +20,8 @@ jobs:
       - run: cargo +stable fmt --all -- --check
       - run: cargo +stable test --workspace --locked
       - if: runner.os == 'Linux'
-        run: python3 -B scripts/notice_pty.py target/debug/acf
+        run: |
+          python3 -B scripts/notice_pty.py target/debug/acf
+          python3 -B scripts/activation_pty.py target/debug/acf
+          python3 -B scripts/projection_faults.py target/debug/acf
       - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings

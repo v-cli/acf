@@ -26,6 +26,18 @@ impl App {
         remove: &[String],
         apply: Option<&str>,
     ) -> Result<Value> {
+        self.amend_next_bound(id, expected, add, remove, None, apply)
+    }
+
+    pub fn amend_next_bound(
+        &self,
+        id: Uuid,
+        expected: u64,
+        add: &[String],
+        remove: &[String],
+        expected_binding: Option<&str>,
+        apply: Option<&str>,
+    ) -> Result<Value> {
         if expected == 0 || expected >= i64::MAX as u64 || (add.is_empty() && remove.is_empty()) {
             return Err(err(
                 "invalid_input",
@@ -47,7 +59,14 @@ impl App {
             ));
         }
         // Apply serializes with other local writes and grant changes; preview is read-only.
-        let (_registry, mount) = self.active(apply.is_some())?;
+        let (registry, mount) = self.active(apply.is_some())?;
+        let binding = self.host_binding(&mount);
+        if expected_binding.is_some_and(|value| value != binding) {
+            return Err(err(
+                "host_scope_changed",
+                "Task amendment belongs to a different host binding",
+            ));
+        }
         let state = self
             .paths
             .state(&mount.scope, apply.is_some(), false)?
@@ -95,7 +114,7 @@ impl App {
         let details = json!({
             "task_id": id,
             "expected_revision": expected,
-            "host_binding": self.host_binding(&mount),
+            "host_binding": binding,
             "add_next": to_add,
             "remove_next": to_remove,
             "visibility": "private",
@@ -109,6 +128,12 @@ impl App {
         record["updated_at"] = json!(at);
         record["revision"] = json!(expected + 1);
         storage::save(&state, "task", id, expected, &at, &record)?;
-        Ok(receipt(id, expected + 1, "updated"))
+        drop(state);
+        Ok(self.private_commit_receipt(
+            registry,
+            &mount,
+            "tasks",
+            receipt(id, expected + 1, "updated"),
+        ))
     }
 }

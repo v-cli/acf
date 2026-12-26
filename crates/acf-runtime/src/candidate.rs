@@ -80,6 +80,19 @@ impl App {
         paths: &[String],
         apply: Option<&str>,
     ) -> Result<Value> {
+        self.propose_candidate_bound(kind, title, body, paths, None, apply)
+    }
+
+    /// A host must match its approved mount even when the request only finds a duplicate.
+    pub fn propose_candidate_bound(
+        &self,
+        kind: &str,
+        title: &str,
+        body: &str,
+        paths: &[String],
+        expected_binding: Option<&str>,
+        apply: Option<&str>,
+    ) -> Result<Value> {
         acf_core::memory_folder(kind)?;
         text(title, 256)?;
         text(body, 8192)?;
@@ -98,11 +111,18 @@ impl App {
         // Keep the mount/write lock through exact lookup and the single-row commit.
         // A concurrent candidate or legacy ACF write cannot change the lookup result
         // between our read and insert, and a concurrent grant change cannot bypass it.
-        let (_lock, mount) = self.active(apply.is_some())?;
+        let (registry, mount) = self.active(apply.is_some())?;
+        let binding = self.host_binding(&mount);
+        if expected_binding.is_some_and(|expected| expected != binding) {
+            return Err(err(
+                "host_scope_changed",
+                "Candidate belongs to a different host binding",
+            ));
+        }
         let mut sources = self.evidence(&mount, &paths)?;
         canonical_sources(&mut sources);
         let details = json!({
-            "host_binding": self.host_binding(&mount),
+            "host_binding": binding,
             "kind": kind,
             "title": title,
             "body": body,
@@ -143,11 +163,17 @@ impl App {
             title: title.into(),
             status: "candidate".into(),
             visibility: "private".into(),
-            scope: mount.scope,
+            scope: mount.scope.clone(),
             sources,
             body: body.into(),
         })?;
         storage::save(&state, "memory", id, 0, &at, &record)?;
-        Ok(receipt(id, 1, "candidate", "saved"))
+        drop(state);
+        Ok(self.private_commit_receipt(
+            registry,
+            &mount,
+            "memories",
+            receipt(id, 1, "candidate", "saved"),
+        ))
     }
 }
