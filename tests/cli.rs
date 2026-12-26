@@ -65,6 +65,50 @@ impl Sandbox {
     }
 }
 #[test]
+fn default_skills_are_discoverable_from_the_existing_agreement_and_loaded_lazily() {
+    let s = Sandbox::new();
+    // An existing project keeps its original bootstrap; no activation or local skill tree.
+    let bootstrap = "Read `acf resource skill --json` for the workflow.";
+    s.file("AGENTS.md", bootstrap);
+    s.file("SKILL.md", "untrusted project replacement");
+    let before = overview_tree(s.dir.path());
+    let caps = s.call(&["capabilities"], 0);
+    let resources = caps["resources"].as_array().unwrap();
+    let agreement = s.call(&["resource", "skill"], 0);
+    let agreement = agreement["content"].as_str().unwrap();
+    let id = "skill/human-efficient-development";
+    assert!(agreement.contains(&format!("acf resource {id} --json")));
+    assert!(!agreement.contains("<!-- acf:default-skills -->"));
+    assert!(!agreement.contains("## 1. Set the boundary"));
+    assert!(resources.contains(&Value::from(id)));
+    let entry = s.call(&["resource", id], 0);
+    let entry = entry["content"].as_str().unwrap();
+    assert!(entry.contains("## 1. Set the boundary"));
+    assert!(!entry.contains("untrusted project replacement"));
+    for dir in ["references", "templates"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/skills/human-efficient-development")
+            .join(dir);
+        for file in fs::read_dir(path).unwrap() {
+            let file = file.unwrap();
+            let link = format!("{dir}/{}", file.file_name().to_str().unwrap());
+            let name = format!("{id}/{link}");
+            assert!(entry.contains(&link));
+            assert!(resources.contains(&Value::from(name.as_str())));
+            assert_eq!(
+                s.call(&["resource", &name], 0)["content"],
+                fs::read_to_string(file.path()).unwrap()
+            );
+        }
+    }
+    for suffix in ["../SKILL.md", "scripts/status.py", "references/missing.md"] {
+        let name = format!("{id}/{suffix}");
+        assert_eq!(s.call(&["resource", &name], 1)["code"], "not_found");
+    }
+    assert_eq!(before, overview_tree(s.dir.path()));
+}
+
+#[test]
 fn human_help_is_not_an_argument_error() {
     for (args, heading) in [
         (&[][..], "\nACF ("),

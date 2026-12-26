@@ -15,8 +15,8 @@ use std::{
 };
 use uuid::Uuid;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+const SKILLS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/skills.rs"));
 const RESOURCES: &[(&str, &str)] = &[
-    ("skill", include_str!("../resources/skills/acf/SKILL.md")),
     (
         "pi-receipts",
         include_str!("../integrations/pi/acf-receipts.ts"),
@@ -754,7 +754,7 @@ fn capabilities() -> Value {
         "backup create",
         "backup restore",
     ];
-    json!({"platform":std::env::consts::OS,"commands":names.iter().map(|(name,w)|json!({"name":name,"writeScope":w,"readOnly":*w=="none","requiresNetwork":matches!(*name,"update --check" | "update --from" | "update --online")})).collect::<Vec<_>>(),"previewApply":preview_apply,"retrieval":"bounded-direct","storage":"sqlite-delete-journal","host":"explicit-cli-tool-call","injectionReceipts":false,"network":true,"networkByDefault":false,"startupNotices":"separate-user-opt-in","executesProjectCode":false,"resources":RESOURCES.iter().map(|r|r.0).collect::<Vec<_>>()})
+    json!({"platform":std::env::consts::OS,"commands":names.iter().map(|(name,w)|json!({"name":name,"writeScope":w,"readOnly":*w=="none","requiresNetwork":matches!(*name,"update --check" | "update --from" | "update --online")})).collect::<Vec<_>>(),"previewApply":preview_apply,"retrieval":"bounded-direct","storage":"sqlite-delete-journal","host":"explicit-cli-tool-call","injectionReceipts":false,"network":true,"networkByDefault":false,"startupNotices":"separate-user-opt-in","executesProjectCode":false,"resources":SKILLS.iter().chain(RESOURCES).map(|r|r.0).collect::<Vec<_>>()})
 }
 fn switch_instructions(
     app: &App,
@@ -862,8 +862,9 @@ fn dispatch(cli: Cli) -> Result<Value> {
         Command::Version => return Ok(json!({"version":VERSION,"protocol":"acf/1.0"})),
         Command::Paths => return Ok(json!(Roots::resolve()?)),
         Command::Resource { name } => {
-            return RESOURCES
+            return SKILLS
                 .iter()
+                .chain(RESOURCES)
                 .find(|r| r.0 == name)
                 .map(|r| {
                     let mut resource = json!({"name":r.0,"content":r.1});

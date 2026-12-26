@@ -22,7 +22,8 @@ apply() { local token; token=$(acf "$@" | jq -er '.data.preview_token'); acf "$@
 acf capabilities | jq -e '.data | .network == true and .networkByDefault == false and ([.commands[] | select(.requiresNetwork) | .name] == ["update --check","update --from","update --online"])' >/dev/null
 if acf update >"$scratch/refused"; then exit 1; else test "$?" -eq 2; fi
 jq -e '.ok == false and .error.code == "invalid_arguments"' "$scratch/refused" >/dev/null
-for name in skill pi-receipts fact decision experience procedure task run report; do acf resource "$name" | jq -e '.data.content | length > 0' >/dev/null; done
+acf resource skill | jq -e '.data.content | contains("acf resource skill/human-efficient-development --json")' >/dev/null
+for name in skill/human-efficient-development skill/human-efficient-development/references/planning.md skill/human-efficient-development/templates/progress.md pi-receipts fact decision experience procedure task run report; do acf resource "$name" | jq -e '.data.content | length > 0' >/dev/null; done
 acf doc name --keywords NameRules --created-date 20261114 | jq -e '.data.filename == "79738885-NameRules-20261114.md"' >/dev/null
 apply on
 acf instructions status | jq -e '.data.block_version == "v9"' >/dev/null

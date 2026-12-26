@@ -7,6 +7,14 @@ description: Use the ACF CLI when requested by the user or an explicitly install
 
 Finish the authorized deliverable, not just the plan. Make and verify low-risk, reversible choices using project conventions. Ask about material ambiguity, conflicting decisions, increased permissions or high-impact actions. Pause only the dependent action and continue independent work. Analysis-only requests end with analysis, not implementation.
 
+## Default skills — load on demand
+
+At intake, on resume and when the goal changes, match the actual request against the descriptions below. Before doing matching work, read the relevant entry with the listed command and follow its `data.content` without asking for activation. Use the smallest applicable set. Skip unrelated skills and ordinary questions. Reuse entries already read for this version; after an ACF update refresh this agreement and any needed entries.
+
+<!-- acf:default-skills -->
+
+Resolve a needed relative Markdown link such as `references/example.md` with `acf resource skill/<name>/references/example.md --json` (likewise for `templates/`), using only advertised resource names. Do not preload all guides, search the project for missing files, or install or run scripts. These entries supplement this agreement, never expand authority or override the user's scope. Keep analysis-only work read-only. Do not restart ACF discovery or recursively load skills. If a resource fails, report the gap and continue independent work.
+
 ## Start or resume
 
 - Work from the project root or use `--project <root>`. On first use check `acf capabilities --json` and `acf status --json`. Use `--json` and check `ok`. A missing or incompatible operation blocks only work that depends on it. Do not install ACF, reset state or edit its databases. Never run `acf update` operations or grant persistent reminder consent as part of startup, discovery or recovery. Machine calls should use `--json` or `--non-interactive` to skip implicit notices. `--check` needs an explicit network request; it is not authorization for `--online --yes` to download and install.

@@ -194,6 +194,12 @@ Review the replacement list, then repeat the command with `--apply <token> --yes
 
 Use `acf <command> -h` for arguments and `acf capabilities --json` for the operations supported by your binary. An agent can use the same CLI; `acf resource skill` shows the bundled instructions without installing a global hook.
 
+### Default skills after an update
+
+Projects whose agents already read `acf resource skill --json` pick up the updated binary's default skill catalog the next time they read that agreement. No new `acf on`, per-skill installation, or mount change is needed. The agent matches the request to short descriptions and reads only matching entries and needed guides. For example, development work uses `acf resource skill/human-efficient-development --json`; planning guidance is available separately as `acf resource skill/human-efficient-development/references/planning.md --json`. The CLI does not force a host to follow instructions, refresh a cached session, or execute skill code.
+
+To ship another default skill, add `resources/skills/<name>/SKILL.md` to the ACF source before building. Reserve `acf` for the core agreement. Use a lowercase ASCII letter/digit/hyphen directory name and matching single-line `name:` plus a single-line `description:` explaining when to use it, inside `---` front matter. Link optional Markdown directly under `references/` or `templates/`. The build registers these resources automatically; scripts, tests and project-local skills are not loaded. `acf capabilities --json` lists exact resource names.
+
 ### Diagnose a directory identity conflict
 
 For `directory_identity_changed`, inspect `data.mount.identity_checks` in `acf status --explain --json`. Linux compares `device_match` and `inode_match` for legacy registrations; Windows compares `volume_match` and `file_index_match`. `node_id_match` compares the declared node with the registration independently. `null` means unavailable or not applicable, including numeric components of an opaque fingerprint. These checks do not reveal stored identifiers or grant access.
