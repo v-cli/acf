@@ -28,6 +28,19 @@ impl Sandbox {
             .env("ACF_CACHE_HOME", self.dir.path().join("cache"));
         command
     }
+    #[cfg(target_os = "linux")]
+    fn home_command(&self) -> Command {
+        let home = self.dir.path();
+        let mut command = self.command_at(&self.project);
+        command
+            .env_remove("ACF_DATA_HOME")
+            .env_remove("ACF_CACHE_HOME")
+            .env("HOME", home)
+            .env("XDG_DATA_HOME", home.join("xdg-data"))
+            .env("XDG_CACHE_HOME", home.join("xdg-cache"))
+            .arg("--json");
+        command
+    }
     fn at(&self, p: &Path, args: &[&str], code: i32) -> Value {
         let out = self
             .command_at(p)
@@ -64,6 +77,219 @@ impl Sandbox {
         fs::write(self.project.join(p), body).unwrap()
     }
 }
+#[cfg(target_os = "linux")]
+#[test]
+fn default_storage_uses_home_and_separates_persistent_state_from_cache() {
+    let s = Sandbox::new();
+    let home = s.dir.path();
+    let base = home.join(".acf");
+    let data = base.join("data");
+    let cache = base.join("cache");
+    let run = |args: &[&str]| {
+        let out = s.home_command().args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].clone()
+    };
+    assert_eq!(
+        run(&["paths"]),
+        serde_json::json!({
+            "data": data,
+            "data_source": "platform",
+            "cache": cache,
+            "cache_source": "platform",
+            "user": {
+                "home": base,
+                "skills": base.join("skills"),
+                "mcp": base.join("mcp"),
+                "extensions": base.join("extensions"),
+            },
+        })
+    );
+    assert!(!base.exists(), "paths is read-only");
+    let overrides = s.call(&["paths"], 0);
+    assert_eq!(overrides["data"], serde_json::json!(home.join("data")));
+    assert_eq!(overrides["cache"], serde_json::json!(home.join("cache")));
+    assert_eq!(overrides["data_source"], "environment");
+    assert_eq!(overrides["cache_source"], "environment");
+
+    s.file("README.md", "index this source");
+    let attach = ["node", "attach", "--external", "--source", "README.md"];
+    let preview = run(&attach);
+    let mut apply = attach.to_vec();
+    apply.extend([
+        "--apply",
+        preview["preview_token"].as_str().unwrap(),
+        "--yes",
+    ]);
+    let mounted = run(&apply);
+    let scope = &mounted["mount"]["scope"];
+    let node = scope["node_id"].as_str().unwrap();
+    let mount = scope["mount_id"].as_str().unwrap();
+    let checkpoint = run(&["task", "checkpoint", "--goal", "Storage test", "--yes"]);
+    assert!(data.join("registry.sqlite").is_file());
+    assert!(
+        data.join(format!("nodes/{node}/mounts/{mount}/state.sqlite"))
+            .is_file()
+    );
+    assert!(!cache.exists());
+
+    run(&["index", "refresh", "--yes"]);
+    assert!(cache.join(format!("mounts/{mount}/index.sqlite")).is_file());
+    fs::remove_dir_all(&cache).unwrap();
+    assert_eq!(
+        run(&["task", "resume", checkpoint["task_id"].as_str().unwrap()])["record"]["goal"],
+        "Storage test"
+    );
+    assert!(!home.join("xdg-data").exists());
+    assert!(!home.join("xdg-cache").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn user_resources_are_explicit_and_skill_exports_never_shadow_the_bundle() {
+    let s = Sandbox::new();
+    let base = s.dir.path().join(".acf");
+    let name = "human-efficient-development";
+    let id = format!("skill/{name}");
+    let run_command = |mut cmd: Command, args: &[&str], ok: bool| {
+        let out = cmd.args(args).output().unwrap();
+        assert_eq!(out.status.success(), ok, "{args:?}: {out:?}");
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["ok"], ok);
+        if ok {
+            v["data"].clone()
+        } else {
+            v["error"].clone()
+        }
+    };
+    let run = |args: &[&str], ok| run_command(s.home_command(), args, ok);
+    assert_eq!(run(&["user", "init"], false)["code"], "approval_required");
+    assert_eq!(
+        run(&["user", "export-skill", name], false)["code"],
+        "approval_required"
+    );
+    assert_eq!(
+        run(&["user", "export-skill", "../anywhere", "--yes"], false)["code"],
+        "not_found"
+    );
+    assert!(!base.exists());
+
+    let reserved = base.join("extensions");
+    let mut overlapping = s.home_command();
+    overlapping.env("ACF_CACHE_HOME", reserved.join("bad-cache"));
+    assert_eq!(
+        run_command(overlapping, &["user", "init", "--yes"], false)["code"],
+        "invalid_root"
+    );
+    assert!(!base.exists());
+
+    for _ in 0..2 {
+        let user = run(&["user", "init", "--yes"], true)["user"].clone();
+        for key in ["skills", "mcp", "extensions"] {
+            assert_eq!(user[key], serde_json::json!(base.join(key)));
+            assert!(base.join(key).is_dir());
+        }
+    }
+    assert!(!base.join("data").exists());
+    assert!(!base.join("cache").exists());
+    let target = base.join("skills").join(name);
+    let export = ["user", "export-skill", name, "--yes"];
+    let mut children = (0..2)
+        .map(|_| {
+            s.home_command()
+                .args(export)
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let results: Vec<_> = children
+        .drain(..)
+        .map(|p| {
+            let out = p.wait_with_output().unwrap();
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()
+        })
+        .collect();
+    assert_eq!(
+        results.iter().filter(|v| v["ok"] == true).count(),
+        1,
+        "{results:?}"
+    );
+    let result = results.iter().find(|v| v["ok"] == true).unwrap();
+    assert_eq!(result["data"]["path"], serde_json::json!(&target));
+    assert_eq!(
+        results.iter().find(|v| v["ok"] == false).unwrap()["error"]["code"],
+        "name_conflict"
+    );
+
+    let resources = run(&["capabilities"], true)["resources"]
+        .as_array()
+        .unwrap()
+        .clone();
+    for resource in resources.iter().filter_map(Value::as_str) {
+        let path = if resource == id {
+            "SKILL.md"
+        } else if let Some(relative) = resource.strip_prefix(&format!("{id}/")) {
+            relative
+        } else {
+            continue;
+        };
+        assert!(
+            result["data"]["files"]
+                .as_array()
+                .unwrap()
+                .contains(&Value::from(path))
+        );
+        assert_eq!(
+            fs::read_to_string(target.join(path)).unwrap(),
+            run(&["resource", resource], true)["content"]
+        );
+    }
+    assert!(!target.join("scripts").exists());
+    assert_eq!(fs::read_dir(base.join("skills")).unwrap().count(), 1);
+    fs::write(target.join("SKILL.md"), "local custom version").unwrap();
+    assert_eq!(run(&export, false)["code"], "name_conflict");
+    assert_eq!(
+        fs::read_to_string(target.join("SKILL.md")).unwrap(),
+        "local custom version"
+    );
+    assert_ne!(
+        run(&["resource", &id], true)["content"],
+        "local custom version"
+    );
+
+    let core = run(&["user", "export-skill", "acf", "--yes"], true);
+    assert_eq!(core["files"], serde_json::json!(["SKILL.md"]));
+    assert_eq!(
+        fs::read_to_string(base.join("skills/acf/SKILL.md")).unwrap(),
+        run(&["resource", "skill"], true)["content"]
+    );
+    assert_eq!(fs::read_dir(&s.project).unwrap().count(), 0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn user_resources_reject_symlinks_without_following_them() {
+    use std::os::unix::fs::symlink;
+    let s = Sandbox::new();
+    let home = s.dir.path();
+    let outside = home.join("outside");
+    fs::create_dir(&outside).unwrap();
+    symlink(&outside, home.join(".acf")).unwrap();
+    for args in [
+        &["user", "init", "--yes"][..],
+        &["user", "export-skill", "acf", "--yes"][..],
+    ] {
+        let out = s.home_command().args(args).output().unwrap();
+        assert!(!out.status.success());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()["error"]["code"],
+            "invalid_root"
+        );
+    }
+    assert_eq!(fs::read_dir(outside).unwrap().count(), 0);
+}
+
 #[test]
 fn default_skills_are_discoverable_from_the_existing_agreement_and_loaded_lazily() {
     let s = Sandbox::new();

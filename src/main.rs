@@ -4,7 +4,7 @@ mod managed;
 mod notices;
 mod update;
 use acf_core::{Result, err, filename};
-use acf_runtime::{App, InitOptions, ObservedRun, Roots};
+use acf_runtime::{App, InitOptions, ObservedRun, Roots, UserResources};
 use chrono::{NaiveDate, Utc};
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
@@ -78,8 +78,11 @@ enum Command {
     Update(managed::UpdateArgs),
     /// List the operations supported by this build.
     Capabilities,
-    /// Show where ACF stores local data and cache files.
+    /// Show the data, cache, and user resource locations without creating them.
     Paths,
+    /// Manage user resource folders without loading or executing their contents.
+    #[command(subcommand)]
+    User(User),
     /// Show the project declaration, local mount, and source grants.
     Status {
         /// Diagnose declaration, mount and instruction status without opening private records or writing files.
@@ -619,6 +622,59 @@ enum Run {
     /// List run records for this mount.
     List,
 }
+#[derive(Subcommand)]
+enum User {
+    /// Create the user skills, MCP, and extensions folders without installing anything.
+    Init {
+        /// Confirm creating missing folders under the user ACF home.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Copy one bundled skill and its Markdown resources to the user skills folder.
+    ExportSkill {
+        /// Bundled skill name, for example human-efficient-development (acf is the core skill).
+        name: String,
+        /// Confirm writing a new skill directory; never overwrites an existing entry.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+fn user_resources(command: &User) -> Result<Value> {
+    let paths =
+        UserResources::locate().ok_or_else(|| err("invalid_root", "Platform home unavailable"))?;
+    match command {
+        User::Init { yes } => {
+            confirm(*yes)?;
+            paths.init()?;
+            Ok(json!({"user": paths}))
+        }
+        User::ExportSkill { name, yes } => {
+            confirm(*yes)?;
+            let id = if name == "acf" {
+                "skill".to_owned()
+            } else {
+                format!("skill/{name}")
+            };
+            let (_, body) = SKILLS
+                .iter()
+                .find(|(key, _)| *key == id)
+                .ok_or_else(|| err("not_found", "Unknown bundled skill"))?;
+            let prefix = format!("{id}/");
+            let mut files = vec![("SKILL.md", *body)];
+            if name != "acf" {
+                files.extend(SKILLS.iter().filter_map(|(key, content)| {
+                    key.strip_prefix(&prefix).map(|rel| (rel, *content))
+                }));
+            }
+            let path = paths.export_skill(name, &files)?;
+            Ok(
+                json!({"name": name, "path": path, "files": files.iter().map(|(file, _)| file).collect::<Vec<_>>() }),
+            )
+        }
+    }
+}
+
 fn confirm(yes: bool) -> Result<()> {
     if yes {
         Ok(())
@@ -638,6 +694,8 @@ fn capabilities() -> Value {
         ("update --online", "installation"),
         ("update --rollback", "installation"),
         ("paths", "none"),
+        ("user init", "local"),
+        ("user export-skill", "local"),
         ("resource", "none"),
         ("doc name", "none"),
         ("status", "none"),
@@ -840,6 +898,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
             &cli.command,
             Command::Capabilities
                 | Command::Version
+                | Command::User(_)
                 | Command::Init { .. }
                 | Command::Status { explain: true, .. }
                 | Command::Status { runtime: true, .. }
@@ -860,7 +919,12 @@ fn dispatch(cli: Cli) -> Result<Value> {
     match &cli.command {
         Command::Capabilities => return Ok(capabilities()),
         Command::Version => return Ok(json!({"version":VERSION,"protocol":"acf/1.0"})),
-        Command::Paths => return Ok(json!(Roots::resolve()?)),
+        Command::Paths => {
+            let mut paths = json!(Roots::resolve()?);
+            paths["user"] = json!(UserResources::locate());
+            return Ok(paths);
+        }
+        Command::User(command) => return user_resources(command),
         Command::Resource { name } => {
             return SKILLS
                 .iter()

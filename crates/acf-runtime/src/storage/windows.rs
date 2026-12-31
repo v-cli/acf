@@ -27,21 +27,13 @@ use windows_sys::{
             IsValidSid, IsWellKnownSid, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, PSID,
             TOKEN_QUERY, TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid,
         },
-        Storage::FileSystem::{FILE_GENERIC_READ, READ_CONTROL},
+        Storage::FileSystem::{DELETE, FILE_GENERIC_READ, READ_CONTROL},
         System::{
             SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE},
             Threading::{GetCurrentProcess, OpenProcessToken},
         },
     },
 };
-
-pub fn defaults() -> (Option<PathBuf>, Option<PathBuf>) {
-    let base = dirs::data_local_dir().map(|p| p.join("v-cli").join("acf"));
-    (
-        base.as_ref().map(|p| p.join("data")),
-        base.map(|p| p.join("cache")),
-    )
-}
 
 pub fn normalize(path: &Path) -> Result<PathBuf> {
     if path.parent().is_none() {
@@ -94,15 +86,18 @@ pub struct Prepared {
     _dirs: Vec<File>,
 }
 
-pub fn prepare(base: &Path, path: &Path, create: bool) -> Result<Option<Prepared>> {
-    let parent = path.parent().unwrap();
+fn storage_dirs(
+    base: &Path,
+    parent: &Path,
+    create: bool,
+    owner: &UserSid,
+) -> Result<Option<Vec<File>>> {
     let (drive, parts) = winfs::local_root(parent).map_err(io)?;
     let suffix = parent
         .strip_prefix(base)
         .expect("database must be under its storage root");
     let private_start = parts.len() - suffix.components().count() - 1;
     let mut dirs = vec![drive];
-    let owner = UserSid::get()?;
     let sd = create.then(|| owner.private_descriptor()).transpose()?;
     for (i, part) in parts.into_iter().enumerate() {
         let access = DIR_ACCESS | if i >= private_start { READ_CONTROL } else { 0 };
@@ -122,10 +117,35 @@ pub fn prepare(base: &Path, path: &Path, create: bool) -> Result<Option<Prepared
         check_dir(&dir).map_err(io)?;
         long_name(&dir, part).map_err(io)?;
         if i >= private_start {
-            check_acl(&dir, &owner, true)?;
+            check_acl(&dir, owner, true)?;
         }
         dirs.push(dir);
     }
+    Ok(Some(dirs))
+}
+
+pub(super) fn resource_dirs(base: &Path, dir: &Path) -> Result<Vec<File>> {
+    Ok(storage_dirs(base, dir, true, &UserSid::get()?)?.expect("creation must open directory"))
+}
+
+pub(super) fn publish_resource(parent: &File, stage: &OsStr, name: &str) -> std::io::Result<()> {
+    let dir = child(
+        parent,
+        stage,
+        DIR_ACCESS | DELETE,
+        FILE_OPEN,
+        FILE_DIRECTORY_FILE,
+        None,
+    )?;
+    check_dir(&dir)?;
+    winfs::rename_new(&dir, name.as_ref())
+}
+
+pub fn prepare(base: &Path, path: &Path, create: bool) -> Result<Option<Prepared>> {
+    let owner = UserSid::get()?;
+    let Some(dirs) = storage_dirs(base, path.parent().unwrap(), create, &owner)? else {
+        return Ok(None);
+    };
     let parent = dirs.last().unwrap();
     let name = path.file_name().unwrap();
     let file = match child(

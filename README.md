@@ -48,7 +48,7 @@ Selection uses Cargo SemVer precedence on published `v<SemVer>` tags. Stable bui
 
 With consent, an interactive command reads a small per-version cache and can print one line on **stderr**. A cold/stale cache may schedule one short-lived background process; the command does not wait for GitHub. Successful results last 24 hours, failures back off for one hour, and previously verified notices expire after seven days. For a new version the helper verifies the official tag, commit and signed platform manifest **without requesting the archive**. No confirmation prompt, installation or background service. Missing tools, bad signatures or network failures never fail your command. Use `acf update --check` for an immediate read-only answer.
 
-The helper does not inherit your shell PATH, credentials, proxy configuration, project arguments or working directory. Positive notices require a standard installation of Python 3.9+ and `gh` (`/usr/bin` or `/usr/local/bin` on GNU/Linux x64; conventional Program Files/per-user Python 3 directories and Program Files/GitHub CLI on Windows x64). Nonstandard tool locations can mean no notice. CI, any redirected standard stream, `--json`, `--non-interactive`, help, version, capabilities and all explicit update commands skip the startup mechanism. So do isolated runs with `ACF_DATA_HOME` or `ACF_CACHE_HOME` set. Consent and verified metadata live in a dedicated `release-notices/notices.sqlite` in the default OS user ACF data directory, never in a mount, the project config, or a redirected ACF storage root. Status/off on a fresh system create no state.
+The helper does not inherit your shell PATH, credentials, proxy configuration, project arguments or working directory. Positive notices require a standard installation of Python 3.9+ and `gh` (`/usr/bin` or `/usr/local/bin` on GNU/Linux x64; conventional Program Files/per-user Python 3 directories and Program Files/GitHub CLI on Windows x64). Nonstandard tool locations can mean no notice. CI, any redirected standard stream, `--json`, `--non-interactive`, help, version, capabilities and all explicit update commands skip the startup mechanism. So do isolated runs with `ACF_DATA_HOME` or `ACF_CACHE_HOME` set. Consent and verified metadata live in `~/.acf/data/release-notices/notices.sqlite` on Linux (the same relative path under the user profile on Windows), never in a mount, the project config, or a redirected ACF storage root. Status/off on a fresh system create no state.
 
 ### Online upgrade (existing tag-based managed installations only)
 
@@ -199,6 +199,28 @@ Use `acf <command> -h` for arguments and `acf capabilities --json` for the opera
 Projects whose agents already read `acf resource skill --json` pick up the updated binary's default skill catalog the next time they read that agreement. No new `acf on`, per-skill installation, or mount change is needed. The agent matches the request to short descriptions and reads only matching entries and needed guides. For example, development work uses `acf resource skill/human-efficient-development --json`; planning guidance is available separately as `acf resource skill/human-efficient-development/references/planning.md --json`. The CLI does not force a host to follow instructions, refresh a cached session, or execute skill code.
 
 To ship another default skill, add `resources/skills/<name>/SKILL.md` to the ACF source before building. Reserve `acf` for the core agreement. Use a lowercase ASCII letter/digit/hyphen directory name and matching single-line `name:` plus a single-line `description:` explaining when to use it, inside `---` front matter. Link optional Markdown directly under `references/` or `templates/`. The build registers these resources automatically; scripts, tests and project-local skills are not loaded. `acf capabilities --json` lists exact resource names.
+
+### User resource folders
+
+Use `acf paths --json` to see the data and cache paths plus `data.user`, which lists these resource folders under the user home (`%USERPROFILE%\.acf` on Windows). Path queries and ordinary commands do not create the resource folders.
+
+```text
+~/.acf/
+├── data/        # Persistent local state
+├── cache/       # Rebuildable indexes
+├── skills/      # User-managed skills and exported copies
+├── mcp/         # Reserved for user-level MCP definitions
+└── extensions/  # Reserved for explicitly installed extensions
+```
+
+```sh
+acf user init --yes
+acf user export-skill human-efficient-development --yes
+```
+
+`user init` creates only missing resource folders without modifying their contents. `user export-skill` can also be used without `user init`: it creates a new directory under `skills/` containing `SKILL.md` and the bundled Markdown references and templates, if any. It refuses an existing destination, never copies development scripts or tests, and never overwrites user files. Use `acf user export-skill acf --yes` to copy the core agreement.
+
+An exported or hand-written skill is a user-managed copy. `acf resource` always reads the built-in version; it does not discover or load user skills. To use a local copy in a host, configure that host explicitly. The `mcp/` and `extensions/` directories are placeholders: ACF does not scan them, start servers, or execute extensions. `ACF_DATA_HOME` and `ACF_CACHE_HOME` move only state and cache; they do not redirect resource folders.
 
 ### Diagnose a directory identity conflict
 
@@ -533,7 +555,9 @@ The private backup and the project backup are complementary. Neither automatical
 | User data directory | Local mount registrations, private knowledge, task checkpoints, run records, and explicitly created private snapshots under `backups/`. Each working copy has its own live state. |
 | User cache directory | Rebuildable source fingerprints. Clearing the cache does not erase a checkpoint. |
 
-Run `acf paths --json` to see the actual locations. `ACF_DATA_HOME` and `ACF_CACHE_HOME` can override them separately; choose absolute, non-overlapping paths outside the project and the installation directory. On Windows the defaults are `%LOCALAPPDATA%\v-cli\acf\data` and `%LOCALAPPDATA%\v-cli\acf\cache`. For overrides, prefer directories that do not exist yet so ACF can create them with private permissions. Existing storage must have access limited to the current user, SYSTEM, and local Administrators, including permissions inherited by new database files. ACF does not change existing permissions.
+On Linux, the defaults are `~/.acf/data` for persistent data and `~/.acf/cache` for rebuildable indexes. On Windows, they are `%USERPROFILE%\.acf\data` and `%USERPROFILE%\.acf\cache` (resolved from the OS profile directory). These defaults are independent of where the executable is installed and do not use XDG directories. ACF does not look for or move files in previous default locations.
+
+Run `acf paths --json` to see the actual locations. `ACF_DATA_HOME` and `ACF_CACHE_HOME` can override them separately; choose absolute, non-overlapping paths outside the project and the installation directory. For overrides, prefer directories that do not exist yet so ACF can create them with private permissions. On Linux, existing storage directories must be user-owned and private. On Windows, existing storage must have access limited to the current user, SYSTEM, and local Administrators, including permissions inherited by new database files. ACF does not change existing permissions.
 
 Cloning a repository copies its committed Markdown, **not** private task history. Do not pass secrets in command arguments: your shell or process list may retain them.
 

@@ -16,6 +16,7 @@ uuid.workspace = true
 toml = "0.8"
 dirs = "6"
 rusqlite = { version = "0.32", features = ["bundled"] }
+tempfile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["fs", "process", "time"] }
@@ -33,6 +34,3 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
     "Win32_System_WindowsProgramming",
 ] }
-
-[dev-dependencies]
-tempfile.workspace = true

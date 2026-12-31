@@ -11,13 +11,6 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-pub fn defaults() -> (Option<PathBuf>, Option<PathBuf>) {
-    (
-        dirs::data_local_dir().map(|p| p.join("v-cli/acf")),
-        dirs::cache_dir().map(|p| p.join("v-cli/acf")),
-    )
-}
-
 pub fn normalize(p: &Path) -> Result<PathBuf> {
     if !p.is_absolute()
         || p.parent().is_none()
@@ -86,6 +79,49 @@ const BACKUP_DIR: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
+
+pub(super) fn resource_dirs(base: &Path, dir: &Path) -> Result<Vec<File>> {
+    let home = base.parent().expect("ACF home must have a parent");
+    let mut parent: File = fd::open(home, BACKUP_DIR, Mode::empty())
+        .map_err(io)?
+        .into();
+    let m = parent.metadata().map_err(io)?;
+    if m.uid() != rustix::process::geteuid().as_raw() || m.mode() & 0o022 != 0 {
+        return Err(err(
+            "unsafe_storage",
+            "User home must not be writable by other users",
+        ));
+    }
+    let mut dirs = Vec::new();
+    for name in [base.file_name().unwrap(), dir.file_name().unwrap()] {
+        match fd::mkdirat(&parent, name, Mode::from_raw_mode(0o700)) {
+            Ok(()) | Err(Errno::EXIST) => (),
+            Err(e) => return Err(io(e)),
+        }
+        let child: File = fd::openat(&parent, name, BACKUP_DIR, Mode::empty())
+            .map_err(io)?
+            .into();
+        let m = child.metadata().map_err(io)?;
+        if m.uid() != rustix::process::geteuid().as_raw() || m.mode() & 0o077 != 0 {
+            return Err(err(
+                "unsafe_storage",
+                "ACF resource directories must be private to the current user",
+            ));
+        }
+        dirs.push(parent);
+        parent = child;
+    }
+    dirs.push(parent);
+    Ok(dirs)
+}
+
+pub(super) fn publish_resource(
+    parent: &File,
+    stage: &std::ffi::OsStr,
+    name: &str,
+) -> std::io::Result<()> {
+    fd::renameat_with(parent, stage, parent, name, RenameFlags::NOREPLACE).map_err(Into::into)
+}
 
 fn check_private(file: &File, directory: bool) -> Result<()> {
     let m = file.metadata().map_err(io)?;

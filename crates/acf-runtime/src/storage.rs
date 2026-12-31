@@ -1,5 +1,6 @@
 //! User-owned state, disjoint from both the project and disposable cache.
 mod notices;
+mod user_resources;
 use crate::project::Project;
 use acf_core::{Grant, Result, Scope, err, hash};
 pub use notices::{NoticeRow, NoticeStore};
@@ -12,6 +13,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+pub use user_resources::UserResources;
 use uuid::Uuid;
 
 #[cfg(target_os = "linux")]
@@ -50,6 +52,18 @@ fn io(e: impl std::fmt::Display) -> acf_core::Error {
 pub fn db(e: rusqlite::Error) -> acf_core::Error {
     err("database", format!("Local database: {e}"))
 }
+fn user_home() -> Option<PathBuf> {
+    dirs::home_dir().map(|p| p.join(".acf"))
+}
+
+fn default_roots() -> (Option<PathBuf>, Option<PathBuf>) {
+    let base = user_home();
+    (
+        base.as_ref().map(|p| p.join("data")),
+        base.map(|p| p.join("cache")),
+    )
+}
+
 fn root(var: &str, platform: Option<PathBuf>) -> Result<(PathBuf, &'static str)> {
     let (p, from) = if let Some(v) = env::var_os(var) {
         (PathBuf::from(v), "environment")
@@ -70,7 +84,7 @@ pub struct Roots {
 }
 impl Roots {
     pub fn resolve() -> Result<Self> {
-        let (data, cache) = platform::defaults();
+        let (data, cache) = default_roots();
         let (data, data_source) = root("ACF_DATA_HOME", data)?;
         let (cache, cache_source) = root("ACF_CACHE_HOME", cache)?;
         if overlaps(&data, &cache) {

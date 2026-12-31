@@ -44,9 +44,9 @@ def main():
     p.add_argument('--offline-netns',action='store_true',help='also test a cold refresh; use an isolated network namespace')
     args=p.parse_args(); acf=args.binary.resolve()
     with tempfile.TemporaryDirectory() as tmp:
-        home=Path(tmp); data=home/'data'; project=home/'project'; project.mkdir()
-        env=dict(HOME=tmp,XDG_DATA_HOME=str(data),XDG_CACHE_HOME=str(home/'cache'),PATH='/usr/bin:/bin')
-        db=data/'v-cli/acf/release-notices/notices.sqlite'
+        home=Path(tmp); acf_home=home/'.acf'; project=home/'project'; project.mkdir()
+        env=dict(HOME=tmp,XDG_DATA_HOME=str(home/'xdg-data'),XDG_CACHE_HOME=str(home/'xdg-cache'),PATH='/usr/bin:/bin')
+        db=acf_home/'data/release-notices/notices.sqlite'
         def run(*cmd,ok=True):
             proc=subprocess.run([acf,'--json',*cmd],env=env,cwd=project,capture_output=True,timeout=5)
             assert not proc.stderr and (proc.returncode==0)==ok, (cmd,proc)
@@ -55,11 +55,12 @@ def main():
         assert run('update','--reminders','on',ok=False)['error']['code']=='approval_required'
         run('update','--reminders','off'); run('update','--online','--yes',ok=False)
         terminal([acf,'paths'],project,env)
-        assert not data.exists(), 'default business commands, status and off must not initialize anything'
+        assert not acf_home.exists(), 'default business commands, status and off must not initialize anything'
         version=run('version')['toolVersion']
         assert run('--project',tmp,'update','--reminders','on','--yes',ok=False)['error']['code']=='invalid_root'
-        assert not data.exists()
+        assert not acf_home.exists()
         run('update','--reminders','on','--yes'); assert db.is_file()
+        assert not (home/'xdg-data').exists()
         def query(sql, *params):
             c=sqlite3.connect(db); result=c.execute(sql, params).fetchall(); c.commit(); c.close(); return result
         # A cached fixture exercises delivery only; receipt/tag attestation is covered separately.

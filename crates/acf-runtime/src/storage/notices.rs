@@ -25,9 +25,9 @@ pub struct NoticeRow {
 impl NoticeStore {
     pub fn locate() -> Result<Self> {
         // Project settings and ACF_DATA_HOME/ACF_CACHE_HOME must never grant network consent.
-        let data = platform::defaults()
+        let data = super::default_roots()
             .0
-            .ok_or_else(|| err("invalid_root", "No OS user data directory"))?;
+            .ok_or_else(|| err("invalid_root", "Platform home unavailable"))?;
         Ok(Self {
             dir: platform::normalize(&data.join("release-notices"))?,
         })

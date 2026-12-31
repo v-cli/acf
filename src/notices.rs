@@ -154,10 +154,8 @@ fn spawn(dir: &Path, ticket: Uuid) -> io::Result<()> {
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
-        for k in ["HOME", "XDG_DATA_HOME"] {
-            if let Some(p) = env::var_os(k) {
-                cmd.env(k, p);
-            }
+        if let Some(home) = env::var_os("HOME") {
+            cmd.env("HOME", home);
         }
     }
     let mut child = cmd
