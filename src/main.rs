@@ -4,7 +4,7 @@ mod managed;
 mod notices;
 mod update;
 use acf_core::{Result, err, filename};
-use acf_runtime::{App, InitOptions, ObservedRun, Roots, UserResources};
+use acf_runtime::{App, InitOptions, Migration, ObservedRun, Roots, UserResources};
 use chrono::{NaiveDate, Utc};
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
@@ -624,6 +624,15 @@ enum Run {
 }
 #[derive(Subcommand)]
 enum User {
+    /// Preview copying legacy default user data without replacing or removing anything.
+    Migrate {
+        /// Apply only the exact reviewed migration preview.
+        #[arg(long, requires = "yes")]
+        apply: Option<String>,
+        /// Approve the reviewed local migration; requires --apply.
+        #[arg(long, requires = "apply")]
+        yes: bool,
+    },
     /// Create the user skills, MCP, and extensions folders without installing anything.
     Init {
         /// Confirm creating missing folders under the user ACF home.
@@ -641,9 +650,16 @@ enum User {
 }
 
 fn user_resources(command: &User) -> Result<Value> {
+    if let User::Migrate { apply, .. } = command {
+        return Ok(json!(match apply {
+            Some(token) => Migration::apply(token)?,
+            None => Migration::preview()?,
+        }));
+    }
     let paths =
         UserResources::locate().ok_or_else(|| err("invalid_root", "Platform home unavailable"))?;
     match command {
+        User::Migrate { .. } => unreachable!(),
         User::Init { yes } => {
             confirm(*yes)?;
             paths.init()?;
@@ -692,10 +708,14 @@ fn capabilities() -> Value {
         ("update --reminders off", "local"),
         ("update --from", "installation"),
         ("update --online", "installation"),
+        ("update --from --migrate-data", "installation-and-local"),
+        ("update --online --migrate-data", "installation-and-local"),
+        ("update --from --install-root", "installation-and-local"),
         ("update --rollback", "installation"),
         ("paths", "none"),
         ("user init", "local"),
         ("user export-skill", "local"),
+        ("user migrate", "local"),
         ("resource", "none"),
         ("doc name", "none"),
         ("status", "none"),
@@ -774,6 +794,7 @@ fn capabilities() -> Value {
         ("backup restore", "local"),
     ];
     let preview_apply = [
+        "user migrate",
         "init",
         #[cfg(target_os = "linux")]
         "init --with-overview",
@@ -812,7 +833,7 @@ fn capabilities() -> Value {
         "backup create",
         "backup restore",
     ];
-    json!({"platform":std::env::consts::OS,"commands":names.iter().map(|(name,w)|json!({"name":name,"writeScope":w,"readOnly":*w=="none","requiresNetwork":matches!(*name,"update --check" | "update --from" | "update --online")})).collect::<Vec<_>>(),"previewApply":preview_apply,"retrieval":"bounded-direct","storage":"sqlite-delete-journal","host":"explicit-cli-tool-call","injectionReceipts":false,"network":true,"networkByDefault":false,"startupNotices":"separate-user-opt-in","executesProjectCode":false,"resources":SKILLS.iter().chain(RESOURCES).map(|r|r.0).collect::<Vec<_>>()})
+    json!({"platform":std::env::consts::OS,"commands":names.iter().map(|(name,w)|json!({"name":name,"writeScope":w,"readOnly":*w=="none","requiresNetwork":matches!(*name,"update --check" | "update --from" | "update --online" | "update --from --migrate-data" | "update --online --migrate-data" | "update --from --install-root")})).collect::<Vec<_>>(),"previewApply":preview_apply,"retrieval":"bounded-direct","storage":"sqlite-delete-journal","host":"explicit-cli-tool-call","injectionReceipts":false,"network":true,"networkByDefault":false,"startupNotices":"separate-user-opt-in","executesProjectCode":false,"resources":SKILLS.iter().chain(RESOURCES).map(|r|r.0).collect::<Vec<_>>()})
 }
 fn switch_instructions(
     app: &App,

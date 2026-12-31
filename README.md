@@ -40,7 +40,9 @@ The destination must be **new**. Both installers refuse to overwrite an existing
 
 Run `acf update --check` or `acf update --check --json` from any directory. This invocation authorizes only an anonymous HTTPS metadata query to `api.github.com/repos/v-cli/acf/releases`. It needs no mount, project files, GitHub login or updater cache. No release asset is downloaded, verified or installed. No project path or command arguments are sent, proxies and redirects are not followed, and no source override is supported. Bare `acf update` returns an argument error without going online.
 
-Selection uses Cargo SemVer precedence on published `v<SemVer>` tags. Stable builds skip prereleases; preview builds consider both. `data.status` is `updateAvailable`, `upToDate`, or `noEligibleRelease` (including an empty listing); `installed` is always `false`. Transport errors, rate limits, invalid metadata or an incomplete bounded scan are errors, not evidence that you are up to date. JSON uses the existing `acf/1.0` envelope and a nonzero exit on error. In `capabilities`, `network: true` describes the whole binary, `networkByDefault: false` preserves default-off behavior, and only `update --check`, `update --from` (verification may refresh trust data) and `update --online` declare `requiresNetwork: true`. Agents must not initiate these operations without an explicit request.
+Selection uses Cargo SemVer precedence on published `v<SemVer>` tags. Stable builds skip prereleases; preview builds consider both. `data.status` is `updateAvailable`, `upToDate`, or `noEligibleRelease` (including an empty listing); `installed` is always `false`. Transport errors, rate limits, invalid metadata or an incomplete bounded scan are errors, not evidence that you are up to date. JSON uses the existing `acf/1.0` envelope and a nonzero exit on error. In `capabilities`, `network: true` describes the whole binary and `networkByDefault: false` preserves default-off behavior. `update --check`, `update --from` (verification may refresh trust data), `update --online`, and the two upgrade forms with `--migrate-data` declare `requiresNetwork: true`. Agents must not initiate these operations without an explicit request.
+
+For an existing managed installation whose current CLI supports the flag, add `--migrate-data` to an approved `acf update --online --yes` or `acf update --from … --yes` upgrade to also authorize copying old default data. Close other ACF clients first. The updater checks the legacy source before upgrading, then revalidates and copies it only after the new executable is active. Read `data.data_migration` separately from the installation result: `migrated` confirms the copy, while `blocked`, `custom_paths`, `destination_exists`, `no_legacy_data` or `no_upgrade` report why no copy was made. A blocked migration does not roll back the successful binary upgrade. If the old CLI does not support the flag, upgrade normally and use the standalone migration below.
 
 ### Optional interactive release notices (default: off)
 
@@ -71,7 +73,7 @@ Start with a **separately trusted** ACF binary with this feature (e.g. build a r
 
 Use `bin/acf.exe` on Windows. Add **only** `<root>/bin` to PATH if desired. `--json` works on each operation. Manual Actions runs use a separate rehearsal root: pass `--rehearsal` on **all three** operations, using the run head SHA. Never use this flag for a tag installation. The bootstrap doesn't adopt old portable installs, Cargo or system binaries. A local bundle has to include the signed managed launcher; older portable-only archives are not eligible.
 
-The updater verifies a bounded private copy of the manifest, attestation and archive. It extracts only the two expected executables, checks the new `acf --version` and switches one `active` record under an exclusive update lock. It does not overwrite the launcher or any running executable. The previous generation is retained; rollback checks its hashes and runs its version check without `gh` or network. Failed verification, failed smoke, an in-use lock or failed activation leaves the old version active. An interrupted operation may leave an inactive generation or partial first-install directory. No automatic cleanup, launcher migration or power-loss recovery is promised. To uninstall, close running ACF processes, remove only this dedicated install root and its optional PATH entry. Leave all project files and ACF data/cache alone.
+The updater verifies a bounded private copy of the manifest, attestation and archive. It extracts only the two expected executables, checks the new `acf --version` and switches one `active` record under an exclusive update lock. It does not overwrite the launcher or any running executable. The previous generation is retained; rollback checks its hashes and runs its version check without `gh` or network. Failed verification, failed smoke, an in-use lock or failed activation leaves the old version active. An interrupted operation may leave an inactive generation or partial first-install directory. No automatic cleanup, launcher migration or power-loss recovery is promised. Fresh non-rehearsal managed installs try to initialize the user resource folders, unless ACF storage overrides are set, and report the result separately under `data.user_resources`; they do not migrate legacy data. To uninstall, close running ACF processes, remove only this dedicated install root and its optional PATH entry. Leave all project files and ACF data/cache alone.
 
 ## Install from source
 
@@ -525,6 +527,20 @@ acf @argsForNote --apply $preview.data.preview_token --yes --json
 
 A revision mismatch or a file edit after preview (even without a revision bump) prevents the update. Re-read the file, merge the text you want to keep, and preview again. ACF checks the file and re-compares its original contents under an exclusive handle before writing. It tries to restore the original if writing or syncing fails. The update is in place, **not atomic** across a process crash or power loss.
 
+## Move legacy user data to the new default layout
+
+On the **same machine and in the same project checkouts**, close other ACF clients (including host capture) and preview the copy:
+
+```sh
+acf user migrate --json
+acf user migrate --apply <preview_token> --yes --json
+acf status --json
+```
+
+Apply only a `ready` preview within ten minutes. The source is the former OS default (`${XDG_DATA_HOME:-$HOME/.local/share}/v-cli/acf` on Linux, `%LOCALAPPDATA%\v-cli\acf\data` on Windows); the destination is the new default `~/.acf/data`. The command verifies the reviewed source under SQLite read locks and checks staged databases before publishing a new directory. It preserves mount IDs, grants and local records, retains the old directory, and does not copy indexes or release-notice consent. It refuses an existing destination (even if empty), unknown source entries, active SQLite sidecars and sources beyond the migration limits. If either `ACF_DATA_HOME` or `ACF_CACHE_HOME` is set, it reports `custom_paths` and does not migrate. Check `acf paths --json` for overrides set by your shell or a launcher; the migration does not rewrite wrappers or merge databases.
+
+After migration, use the new default consistently. The two copies do not synchronize; rolling back the binary does not merge or undo the data copy. This command is not for another checkout, machine or arbitrary storage root; use the project backup workflow for those cases.
+
 ## Back up or migrate a project's ACF data
 
 Keep two separate backups. For **project-owned files**, version `.acf/node.toml`, the shared `.acf/knowledge/` files and adopted policy or route files in Git, or store them in an approved project backup. Git only recovers files actually committed and available in the backup. Keep generated `.acf/status.local.md`, credentials and private backup files out of project history. Restore shared files from that project backup; ACF does not copy them into its private backups or recursively collect `.acf/`.
@@ -555,7 +571,7 @@ The private backup and the project backup are complementary. Neither automatical
 | User data directory | Local mount registrations, private knowledge, task checkpoints, run records, and explicitly created private snapshots under `backups/`. Each working copy has its own live state. |
 | User cache directory | Rebuildable source fingerprints. Clearing the cache does not erase a checkpoint. |
 
-On Linux, the defaults are `~/.acf/data` for persistent data and `~/.acf/cache` for rebuildable indexes. On Windows, they are `%USERPROFILE%\.acf\data` and `%USERPROFILE%\.acf\cache` (resolved from the OS profile directory). These defaults are independent of where the executable is installed and do not use XDG directories. ACF does not look for or move files in previous default locations.
+On Linux, the defaults are `~/.acf/data` for persistent data and `~/.acf/cache` for rebuildable indexes. On Windows, they are `%USERPROFILE%\.acf\data` and `%USERPROFILE%\.acf\cache` (resolved from the OS profile directory). These defaults are independent of where the executable is installed and do not use XDG directories. Normal startup never looks for or moves files in previous default locations.
 
 Run `acf paths --json` to see the actual locations. `ACF_DATA_HOME` and `ACF_CACHE_HOME` can override them separately; choose absolute, non-overlapping paths outside the project and the installation directory. For overrides, prefer directories that do not exist yet so ACF can create them with private permissions. On Linux, existing storage directories must be user-owned and private. On Windows, existing storage must have access limited to the current user, SYSTEM, and local Administrators, including permissions inherited by new database files. ACF does not change existing permissions.
 

@@ -93,7 +93,9 @@ pub(super) fn resource_dirs(base: &Path, dir: &Path) -> Result<Vec<File>> {
         ));
     }
     let mut dirs = Vec::new();
-    for name in [base.file_name().unwrap(), dir.file_name().unwrap()] {
+    let names = std::iter::once(base.file_name().unwrap())
+        .chain((base != dir).then(|| dir.file_name().unwrap()));
+    for name in names {
         match fd::mkdirat(&parent, name, Mode::from_raw_mode(0o700)) {
             Ok(()) | Err(Errno::EXIST) => (),
             Err(e) => return Err(io(e)),

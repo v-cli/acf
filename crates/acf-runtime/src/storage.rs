@@ -1,8 +1,10 @@
 //! User-owned state, disjoint from both the project and disposable cache.
+mod migration;
 mod notices;
 mod user_resources;
 use crate::project::Project;
 use acf_core::{Grant, Result, Scope, err, hash};
+pub use migration::{Migration, MigrationStatus};
 pub use notices::{NoticeRow, NoticeStore};
 use rusqlite::{Connection as SqlConnection, OpenFlags as F, OptionalExtension, params};
 use serde::Serialize;

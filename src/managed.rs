@@ -1,5 +1,6 @@
-//! Explicit operations on a dedicated installation. No App, project config or ACF storage access.
+//! Explicit managed installation operations. Never open project state.
 use acf_core::{Result, err};
+use acf_runtime::{Migration, MigrationStatus, UserResources};
 use clap::Args;
 use serde_json::{Value, json};
 use std::{
@@ -32,6 +33,9 @@ pub(crate) struct UpdateArgs {
     /// First installation only: an absolute NEW directory under a private local parent
     #[arg(long, requires = "from")]
     install_root: Option<PathBuf>,
+    /// Also approve copying legacy default user data after a successful managed upgrade
+    #[arg(long, requires="yes", conflicts_with_all=["check","rollback","reminders","rehearsal","install_root"])]
+    migrate_data: bool,
     /// Restore the retained previous generation, offline
     #[arg(long, requires = "yes")]
     rollback: bool,
@@ -105,15 +109,50 @@ pub(crate) fn execute(a: UpdateArgs, project: &std::path::Path) -> Result<Value>
         location.run(&a, "preflight", None)?;
         let check = super::update::check()?;
         let Some(next) = check.newer() else {
-            return Ok(check.report(false));
+            let mut report = check.report(false);
+            if a.migrate_data {
+                report["data_migration"] = json!({"status":"no_upgrade"});
+            }
+            return Ok(report);
         };
+        let review = a.migrate_data.then(Migration::preview);
         location.run(&a, "online", Some(&next.to_string()))?;
-        return Ok(check.report(true));
+        return Ok(after_update(check.report(true), review));
     }
+    let review = a.migrate_data.then(Migration::preview);
     location.run(&a, action, a.to.as_deref())?;
-    Ok(
-        json!({"status":match action {"install"=>"installed","rollback"=>"rolledBack",_=>"upgraded"}}),
-    )
+    let mut report = json!({"status":match action {"install"=>"installed","rollback"=>"rolledBack",_=>"upgraded"}});
+    if action == "install" && !a.rehearsal {
+        report["user_resources"] =
+            if env::var_os("ACF_DATA_HOME").is_some() || env::var_os("ACF_CACHE_HOME").is_some() {
+                json!({"status":"custom_paths"})
+            } else {
+                match UserResources::locate()
+                    .ok_or_else(|| err("invalid_root", "Platform home unavailable"))
+                    .and_then(|paths| {
+                        paths.init()?;
+                        Ok(paths)
+                    }) {
+                    Ok(paths) => json!({"status":"ready", "user":paths}),
+                    Err(e) => json!({"status":"blocked", "code":e.code, "message":e.message}),
+                }
+            };
+    }
+    Ok(after_update(report, review))
+}
+
+fn after_update(mut report: Value, review: Option<Result<MigrationStatus>>) -> Value {
+    if let Some(review) = review {
+        let result = match review {
+            Ok(MigrationStatus::Ready { preview_token, .. }) => Migration::apply(&preview_token),
+            other => other,
+        };
+        report["data_migration"] = match result {
+            Ok(result) => json!(result),
+            Err(e) => json!({"status":"blocked", "code":e.code, "message":e.message}),
+        };
+    }
+    report
 }
 
 struct Location {

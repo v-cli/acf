@@ -16,6 +16,7 @@ uuid.workspace = true
 toml = "0.8"
 dirs = "6"
 rusqlite = { version = "0.32", features = ["bundled"] }
+sha2.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

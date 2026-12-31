@@ -146,6 +146,150 @@ fn default_storage_uses_home_and_separates_persistent_state_from_cache() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn legacy_storage_migration_preserves_mount_and_records_without_carrying_cache_or_consent() {
+    let s = Sandbox::new();
+    let root = s.dir.path();
+    let source = root.join("xdg-data/v-cli/acf");
+    let old_cache = root.join("xdg-cache/v-cli/acf");
+    let destination = root.join(".acf/data");
+    let run = |old: bool, args: &[&str], ok: bool| {
+        let mut cmd = s.home_command();
+        if old {
+            cmd.env("ACF_DATA_HOME", &source)
+                .env("ACF_CACHE_HOME", &old_cache);
+        }
+        let out = cmd.args(args).output().unwrap();
+        assert_eq!(out.status.success(), ok, "{args:?}: {out:?}");
+        let v = serde_json::from_slice::<Value>(&out.stdout).unwrap();
+        if ok {
+            v["data"].clone()
+        } else {
+            v["error"].clone()
+        }
+    };
+    assert_eq!(
+        run(false, &["user", "migrate"], true)["status"],
+        "no_legacy_data"
+    );
+    assert_eq!(
+        run(true, &["user", "migrate"], true)["status"],
+        "custom_paths"
+    );
+    assert_eq!(
+        run(
+            false,
+            &["update", "--online", "--migrate-data", "--yes"],
+            false
+        )["code"],
+        "unmanaged_install"
+    );
+    assert!(!root.join(".acf").exists());
+    s.file("README.md", "source");
+    let preview = run(
+        true,
+        &["node", "attach", "--external", "--source", "README.md"],
+        true,
+    );
+    let mut attach = vec![
+        "node",
+        "attach",
+        "--external",
+        "--source",
+        "README.md",
+        "--apply",
+        preview["preview_token"].as_str().unwrap(),
+        "--yes",
+    ];
+    run(true, &attach, true);
+    attach.clear();
+    run(
+        true,
+        &["task", "checkpoint", "--goal", "Original task", "--yes"],
+        true,
+    );
+    run(true, &["index", "refresh", "--yes"], true);
+    fs::create_dir(source.join("release-notices")).unwrap();
+    fs::write(
+        source.join("release-notices/notices.sqlite"),
+        "not migrated",
+    )
+    .unwrap();
+    let first = run(false, &["user", "migrate"], true);
+    assert_eq!(first["status"], "ready");
+    assert!(!root.join(".acf").exists());
+    run(
+        true,
+        &["task", "checkpoint", "--goal", "Second task", "--yes"],
+        true,
+    );
+    let first_token = first["preview_token"].as_str().unwrap();
+    assert_eq!(
+        run(
+            false,
+            &["user", "migrate", "--apply", first_token, "--yes"],
+            false
+        )["code"],
+        "stale_preview"
+    );
+    assert!(!destination.exists());
+
+    let backup = run(true, &["backup", "create"], true);
+    let backup = run(
+        true,
+        &[
+            "backup",
+            "create",
+            "--apply",
+            backup["preview_token"].as_str().unwrap(),
+            "--yes",
+        ],
+        true,
+    );
+    let id = backup["backup_id"].as_str().unwrap();
+    let paused = source.join("registry.sqlite-journal");
+    fs::write(&paused, "rollback journal marker").unwrap();
+    assert_eq!(
+        run(false, &["user", "migrate"], false)["code"],
+        "incompatible"
+    );
+    fs::remove_file(paused).unwrap();
+    let before = overview_tree(&source);
+    let ready = run(false, &["user", "migrate"], true);
+    assert_eq!(ready["files"], 3);
+    let token = ready["preview_token"].as_str().unwrap();
+    assert_eq!(
+        run(false, &["user", "migrate", "--apply", token], false)["code"],
+        "invalid_arguments"
+    );
+    let status = run(false, &["user", "migrate", "--apply", token, "--yes"], true);
+    assert_eq!(status["status"], "migrated");
+    for args in [
+        &["status"][..],
+        &["task", "list"],
+        &["backup", "inspect", id],
+    ] {
+        assert_eq!(run(false, args, true), run(true, args, true));
+    }
+    assert_eq!(
+        run(false, &["user", "migrate"], true)["status"],
+        "destination_exists"
+    );
+    assert_eq!(
+        run(
+            false,
+            &["user", "migrate", "--apply", token, "--yes"],
+            false
+        )["code"],
+        "stale_preview"
+    );
+    assert!(!destination.join("release-notices").exists());
+    assert!(old_cache.is_dir());
+    assert!(!root.join(".acf/cache").exists());
+    assert_eq!(overview_tree(&source), before);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn user_resources_are_explicit_and_skill_exports_never_shadow_the_bundle() {
     let s = Sandbox::new();
     let base = s.dir.path().join(".acf");
@@ -4502,7 +4646,15 @@ fn only_explicit_release_operations_can_use_the_network() {
         .iter()
         .filter(|v| v["requiresNetwork"] == true)
         .collect();
-    assert_eq!(online.len(), 3);
+    assert_eq!(online.len(), 6);
+    for (i, name) in [
+        (3, "update --from --migrate-data"),
+        (4, "update --online --migrate-data"),
+        (5, "update --from --install-root"),
+    ] {
+        assert_eq!(online[i]["name"], name);
+        assert_eq!(online[i]["writeScope"], "installation-and-local");
+    }
     assert_eq!(online[2]["name"], "update --online");
     assert_eq!(online[2]["readOnly"], false);
     assert_eq!(
@@ -4526,6 +4678,8 @@ fn only_explicit_release_operations_can_use_the_network() {
         &["update", "--online", "--yes", "--check"],
         &["update", "--online", "--yes", "--rehearsal"],
         &["update", "--online", "--yes", "--rollback"],
+        &["update", "--check", "--migrate-data", "--yes"],
+        &["update", "--rollback", "--migrate-data", "--yes"],
         &[
             "update", "--online", "--yes", "--from", ".", "--to", "1.0.0", "--commit", "bad",
         ],
