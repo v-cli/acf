@@ -19,7 +19,7 @@ cd "$scratch/project"
 export ACF_DATA_HOME="$scratch/data" ACF_CACHE_HOME="$scratch/cache"
 acf() { PATH=/nonexistent "$bin" --json "$@"; }
 apply() { local token; token=$(acf "$@" | jq -er '.data.preview_token'); acf "$@" --apply "$token" --yes | jq -e '.data.applied' >/dev/null; }
-acf capabilities | jq -e '.data | .network == true and .networkByDefault == false and ([.commands[] | select(.requiresNetwork) | .name] == ["update --check","update --from","update --online"])' >/dev/null
+acf capabilities | jq -e '.data | .network == true and .networkByDefault == false and ([.commands[] | select(.requiresNetwork) | [.name, .readOnly]] == [["update --check",true],["update --from",false],["update --online",false],["update --from --migrate-data",false],["update --online --migrate-data",false],["update --from --install-root",false]])' >/dev/null
 if acf update >"$scratch/refused"; then exit 1; else test "$?" -eq 2; fi
 jq -e '.ok == false and .error.code == "invalid_arguments"' "$scratch/refused" >/dev/null
 acf resource skill | jq -e '.data.content | contains("acf resource skill/human-efficient-development --json")' >/dev/null

@@ -104,7 +104,8 @@ jobs:
           $cap = & "$dest/acf.exe" capabilities --json | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or !$cap.ok -or $cap.toolVersion -ne $env:VERSION -or $cap.data.network -ne $true -or $cap.data.networkByDefault -ne $false) { throw 'Bad capabilities' }
           $online = @($cap.data.commands | Where-Object requiresNetwork)
-          if ($online.Count -ne 3 -or $online[2].name -ne 'update --online' -or $online[2].readOnly -or $online[0].name -ne 'update --check' -or !$online[0].readOnly -or $online[1].name -ne 'update --from' -or $online[1].readOnly) { throw 'Unexpected network operation' }
+          $expectedOnline = @('update --check', 'update --from', 'update --online', 'update --from --migrate-data', 'update --online --migrate-data', 'update --from --install-root')
+          if (($online.name -join '|') -ne ($expectedOnline -join '|') -or !$online[0].readOnly -or @($online | Select-Object -Skip 1 | Where-Object readOnly).Count -ne 0) { throw 'Unexpected network operation' }
           $skill = & "$dest/acf.exe" resource skill --json | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or !$skill.ok -or !$skill.data.content) { throw 'Missing embedded skill' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
