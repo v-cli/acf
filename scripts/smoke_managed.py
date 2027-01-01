@@ -72,8 +72,11 @@ def exercise():
             cwd, command_env = project, env
             if fixture is not None:
                 cwd = fixture.project
-                # The update helper needs Python and gh; memory probes use no PATH tools.
-                command_env = dict(fixture.env, PATH=env['PATH'])
+                # Keep gh's Sigstore trust cache outside the empty home and ACF cache
+                # checked by the read-only memory probes (Unix and Windows).
+                verifier_cache = str(work/'verifier cache')
+                command_env = dict(fixture.env, PATH=env['PATH'], XDG_CACHE_HOME=verifier_cache,
+                                   LOCALAPPDATA=verifier_cache, GH_CONFIG_DIR=str(work/'verifier config'))
             p = subprocess.run([str(tool), '--json', *map(str, args)], cwd=cwd, env=command_env,
                                capture_output=True, text=True, timeout=140)
             if (p.returncode == 0) != success or p.stderr:
