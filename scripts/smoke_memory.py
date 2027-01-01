@@ -42,7 +42,9 @@ class MemorySmoke:
         assert 'project' in cap['memorySearchScopes'], cap
         skill = self.call(tool, 'resource', 'skill/human-efficient-development', outside=True)
         assert '# Human-efficient development' in skill['content'], skill
-        assert not list(self.home.iterdir()) and not list(self.outside.iterdir())
+        for label, root in (('HOME', self.home), ('outside directory', self.outside)):
+            entries = sorted(entry.name for entry in root.iterdir())
+            assert not entries, f'Read-only discovery left entries in {label}: {entries!r}'
 
     def attach(self, tool, *paths):
         self.apply(tool, 'node', 'attach', '--source', 'README.md', *paths)

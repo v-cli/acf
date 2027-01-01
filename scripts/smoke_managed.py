@@ -68,14 +68,17 @@ def exercise():
         project.mkdir()
         (project/'README.md').write_bytes(b'untouched')
         env = dict(os.environ, ACF_DATA_HOME=str(work/'data'), ACF_CACHE_HOME=str(work/'cache'))
+        verifier_home = work/'verifier home'
+        verifier_home.mkdir()
         def call(tool, args, success=True, code=None, fixture=None):
             cwd, command_env = project, env
             if fixture is not None:
                 cwd = fixture.project
-                # Keep gh's Sigstore trust cache outside the empty home and ACF cache
-                # checked by the read-only memory probes (Unix and Windows).
+                # Keep the same explicit ACF data/cache roots and project cwd, but
+                # do not give verifiers the HOME reserved for read-only probes.
                 verifier_cache = str(work/'verifier cache')
-                command_env = dict(fixture.env, PATH=env['PATH'], XDG_CACHE_HOME=verifier_cache,
+                command_env = dict(fixture.env, PATH=env['PATH'], HOME=str(verifier_home),
+                                   USERPROFILE=str(verifier_home), XDG_CACHE_HOME=verifier_cache,
                                    LOCALAPPDATA=verifier_cache, GH_CONFIG_DIR=str(work/'verifier config'))
             p = subprocess.run([str(tool), '--json', *map(str, args)], cwd=cwd, env=command_env,
                                capture_output=True, text=True, timeout=140)
