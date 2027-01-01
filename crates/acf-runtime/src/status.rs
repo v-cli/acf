@@ -86,6 +86,7 @@ impl App {
                 json!({"state":"unavailable","path":".acf/node.toml","code":e.code})
             }
         };
+        let mut exact_memory_grants = None;
         let mount = match registration {
             Ok(None) => {
                 match &node {
@@ -135,6 +136,16 @@ impl App {
                 } else {
                     let mode = if m.external { "external" } else { "declared" };
                     if m.active {
+                        if !m.external {
+                            exact_memory_grants = Some(
+                                m.grants
+                                    .iter()
+                                    .filter(|g| {
+                                        crate::shared_search::candidate_folder(&g.path).is_some()
+                                    })
+                                    .count(),
+                            );
+                        }
                         next.push("Use acf status --json to review the current source grant list.");
                         json!({"state":"active","mode":mode,"grants":{
                             "total":m.grants.len(),
@@ -166,6 +177,12 @@ impl App {
                 json!({"state":"unavailable","code":e.code,"host_load":"unknown"})
             }
         };
-        json!({"project":self.p.root,"declaration":declaration,"mount":mount,"instructions":instructions,"next_steps":next})
+        let memory_state = match exact_memory_grants {
+            None => "not_ready",
+            Some(0) => "no_exact_grants",
+            Some(_) => "ready_to_query",
+        };
+        json!({"project":self.p.root,"declaration":declaration,"mount":mount,"instructions":instructions,"next_steps":next,
+            "project_memory":{"state":memory_state,"exact_grants":exact_memory_grants,"retrieval":"not_attempted"}})
     }
 }

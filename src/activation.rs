@@ -31,8 +31,20 @@ pub fn report(app: &App) -> Value {
         }
         _ => "No verified standing instruction policy. Review project instructions before saving.",
     };
+    let project_memory_step = match report["project_memory"]["state"].as_str() {
+        Some("ready_to_query") => {
+            "Project memory has exact file grants. Query explicitly with acf memory search <term> --scope project --json."
+        }
+        Some("no_exact_grants") => {
+            "Reuse the current mount. Publication does not grant retrieval; review acf status --json and add an exact shared-note source grant only if approved."
+        }
+        _ => {
+            "Project memory needs an active declared mount. Installing or removing instructions does not attach or detach a mount."
+        }
+    };
     let next = report["next_steps"].as_array_mut().unwrap();
     next.push(json!(policy));
+    next.push(json!(project_memory_step));
     next.push(json!("Check /acf-capture status in Pi. Use /acf-capture tasks on for reviewed task handoffs without a task ID; add --progress for success reports or --candidates for reusable private memory. Each needs separate review. If unavailable, review the optional adapter with acf resource pi-receipts --json. Observation and automatic writes require separate consent."));
     match view["state"].as_str() {
         Some("missing") => next.push(json!("Optional English snapshot: acf overview --write-view --json (preview only).")),
@@ -90,6 +102,7 @@ pub fn guide(app: &App, instruction: Value) -> Result<Value> {
         ("Policy", &instructions["policy"]),
         ("Host events", &report["host_events"]),
         ("Automatic saving", &report["automatic_saving"]),
+        ("Project memory", &report["project_memory"]["state"]),
         ("Local overview", view),
         ("Automatic refresh", &report["automatic_refresh"]),
     ] {

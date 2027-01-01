@@ -1,5 +1,5 @@
 //! A separate, bounded read of one explicit source. Never truncate required rules.
-use crate::{App, routes};
+use crate::{App, routes, shared_search, shared_update::Candidate};
 use acf_core::{Evidence, Input, Result, err, hash, plan};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -35,6 +35,12 @@ impl App {
             .position(|i| i.grant.path == path)
             .ok_or_else(|| err("source_unavailable", "Requested source unavailable"))?;
         let target = inputs.ins.remove(index);
+        let shared_candidate = shared_search::is_knowledge_path(&path);
+        if shared_candidate {
+            let folder = shared_search::candidate_folder(&path)
+                .ok_or_else(|| err("invalid_path", "Expected a shared candidate path"))?;
+            Candidate::parse(&target.text, folder, mount.scope.node_id)?;
+        }
         let rules = plan(inputs.ins, goal, &[], budget)?;
         let available = budget - rules.bytes_used;
         let source = &target.text;
@@ -106,13 +112,17 @@ impl App {
                 end = start + i + 1;
             }
         }
-        Ok(json!({
+        let mut page = json!({
             "schema":"acf.context-page", "schema_version":1, "scope":mount.scope,
             "source":target.evidence, "source_bytes":source.len(), "required":target.grant.required,
             "rules":rules.fragments, "route_source":inputs.route_source,
             "start_byte":start, "end_byte":end, "text":&source[start..end],
             "partial":start != 0 || end != source.len(), "next_cursor":(end < source.len()).then(|| at(end)),
             "bytes_used":rules.bytes_used + end - start, "budget_bytes":budget, "host_injection":"unknown"
-        }))
+        });
+        if shared_candidate {
+            page["source_class"] = json!("shared_candidate");
+        }
+        Ok(page)
     }
 }

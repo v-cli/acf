@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from rehearse_next import next_version
+from smoke_memory import MemorySmoke
 import release
 import verify_release
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'src'))
@@ -67,8 +68,13 @@ def exercise():
         project.mkdir()
         (project/'README.md').write_bytes(b'untouched')
         env = dict(os.environ, ACF_DATA_HOME=str(work/'data'), ACF_CACHE_HOME=str(work/'cache'))
-        def call(tool, args, success=True, code=None):
-            p = subprocess.run([str(tool), '--json', *map(str, args)], cwd=project, env=env,
+        def call(tool, args, success=True, code=None, fixture=None):
+            cwd, command_env = project, env
+            if fixture is not None:
+                cwd = fixture.project
+                # The update helper needs Python and gh; memory probes use no PATH tools.
+                command_env = dict(fixture.env, PATH=env['PATH'])
+            p = subprocess.run([str(tool), '--json', *map(str, args)], cwd=cwd, env=command_env,
                                capture_output=True, text=True, timeout=140)
             if (p.returncode == 0) != success or p.stderr:
                 raise RuntimeError(f'{args[:2]}: unexpected status/output: {p.returncode}, {p.stdout}, {p.stderr}')
@@ -111,12 +117,17 @@ def exercise():
             assert 'wrong SHA-256' in result['error']['message'], result
             assert call(tool,['version'])['data']['version'] == old
             assert not (root/'versions'/new).exists()
-            call(tool, upgrade + policy)
+            fixture = MemorySmoke(work)
+            fixture.seed(tool)
+            call(tool, upgrade + policy, fixture=fixture)
             assert call(tool,['version'])['data']['version'] == new
+            fixture.check(tool)
             # Stale direct invocations cannot switch even a valid root.
             call(root/'versions'/old/name, rollback, False)
-            call(tool, rollback)
+            call(tool, rollback, fixture=fixture)
             assert call(tool,['version'])['data']['version'] == old
+            fixture.check(tool)
+            fixture.revoke(tool)
             call(tool, rollback, False)
         assert hashlib.sha256(tool.read_bytes()).hexdigest() == original_launcher
         assert list(project.iterdir()) == [project/'README.md'] and (project/'README.md').read_bytes() == b'untouched'

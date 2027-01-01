@@ -108,6 +108,9 @@ jobs:
           if (($online.name -join '|') -ne ($expectedOnline -join '|') -or !$online[0].readOnly -or @($online | Select-Object -Skip 1 | Where-Object readOnly).Count -ne 0) { throw 'Unexpected network operation' }
           $skill = & "$dest/acf.exe" resource skill --json | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or !$skill.ok -or !$skill.data.content) { throw 'Missing embedded skill' }
+          Set-Location $env:GITHUB_WORKSPACE
+          python -B scripts/smoke_memory.py "$dest/acf.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Installed memory smoke failed' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: archive-${{ matrix.slot }}-${{ matrix.target }}
@@ -230,7 +233,7 @@ jobs:
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           cargo build --locked --bin acf
-          python scripts/smoke_managed.py
+          python -B scripts/smoke_managed.py
 
   draft:
     if: github.event_name == 'push'

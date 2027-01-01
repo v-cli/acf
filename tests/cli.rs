@@ -4610,6 +4610,13 @@ fn capabilities_report_the_build_platform() {
     let s = Sandbox::new();
     let caps = s.call(&["capabilities"], 0);
     assert_eq!(caps["platform"], std::env::consts::OS);
+    assert_eq!(
+        caps["memorySearchScopes"],
+        serde_json::json!(["private", "project"])
+    );
+    assert!(caps["commands"].as_array().unwrap().iter().any(|v| {
+        v["name"] == "memory search" && v["readOnly"] == true && v["requiresNetwork"] == false
+    }));
     let command = caps["commands"]
         .as_array()
         .unwrap()
@@ -5175,10 +5182,99 @@ fn memory_freshness_cache_and_revocation() {
     assert!(!s.project.join(".acf").exists());
 }
 #[test]
+fn context_builtin_selection_is_read_only_explainable_and_optional() {
+    let s = Sandbox::new();
+    let name = "skill/human-efficient-development";
+    let capability = s.call(&["capabilities"], 0);
+    assert_eq!(
+        capability["contextSelection"]["builtinSkill"]["resource"],
+        name
+    );
+    assert_eq!(capability["contextSelection"]["disableFlag"], "--no-auto");
+    assert_eq!(
+        capability["contextSelection"]["projectMemory"]["automatic"],
+        false
+    );
+    let resource = s.call(&["resource", name], 0);
+    assert_eq!(
+        s.call(&["context", "build", "--goal", "Test"], 1)["code"],
+        "not_attached"
+    );
+    assert!(!s.dir.path().join("data").exists());
+    assert!(!s.dir.path().join("cache").exists());
+    assert!(!s.project.join(".acf").exists());
+    for mode in ["build", "explain"] {
+        let out = s
+            .command_at(&s.project)
+            .args(["context", mode, "--help"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let help = String::from_utf8(out.stdout).unwrap();
+        assert!(help.contains("--project-memory <TERM>"));
+        assert!(help.contains("--no-auto"));
+    }
+    s.file("README.md", "required rule text");
+    s.apply(&["node", "init"]);
+    s.apply(&["node", "attach", "--rule", "README.md"]);
+    let registry = s.dir.path().join("data/registry.sqlite");
+    let before = fs::read(&registry).unwrap();
+    let call = |mode, goal, extra: &[&str]| {
+        let mut args = vec!["context", mode, "--goal", goal];
+        args.extend(extra);
+        s.call(&args, 0)
+    };
+    let built = call("build", "Test the CLI", &[]);
+    let skill = &built["capability_selection"]["builtin_skill"];
+    assert_eq!(skill["state"], "automatic");
+    assert_eq!(skill["matched_keyword"], "test");
+    assert_eq!(skill["content"], resource["content"]);
+    let mut selected = skill.clone();
+    selected.as_object_mut().unwrap().remove("content");
+    let explained = call("explain", "Test the CLI", &[]);
+    assert_eq!(explained["capability_selection"]["builtin_skill"], selected);
+    assert!(!explained.to_string().contains("required rule text"));
+    for (goal, extra, state) in [
+        ("Review the latest rules", &[][..], "not_requested"),
+        ("Test the CLI", &["--no-auto"][..], "disabled"),
+        ("Test the CLI", &["--budget", "18"][..], "budget_deferred"),
+    ] {
+        let result = call("build", goal, extra);
+        assert_eq!(
+            result["bundle"]["fragments"][0]["text"],
+            "required rule text"
+        );
+        let result = &result["capability_selection"]["builtin_skill"];
+        assert_eq!(result["state"], state);
+        assert_eq!(result["bytes"], 0);
+        assert!(result.get("content").is_none());
+    }
+    assert_eq!(fs::read(&registry).unwrap(), before);
+    assert!(!s.dir.path().join("cache").exists());
+}
+
+#[test]
 fn private_state_is_mount_local_and_shared_markdown_is_portable() {
     let s = Sandbox::new();
+    s.apply(&["on"]);
+    assert_eq!(
+        s.call(&["memory", "search", "UTC", "--scope", "project"], 1)["code"],
+        "not_attached"
+    );
+    let readiness = |state, grants| {
+        let report = s.call(&["status", "--runtime"], 0);
+        assert_eq!(
+            report["project_memory"],
+            serde_json::json!({
+                "state":state,"exact_grants":grants,"retrieval":"not_attempted"
+            })
+        );
+    };
+    readiness("not_ready", None);
+    assert!(!s.dir.path().join("data").exists());
     s.apply(&["node", "init"]);
     s.apply(&["node", "attach"]);
+    readiness("no_exact_grants", Some(0));
     let v = s.call(
         &[
             "memory",
@@ -5249,6 +5345,112 @@ fn private_state_is_mount_local_and_shared_markdown_is_portable() {
     assert!(header.contains(&format!("summary: \"{}\"", share[9])));
     assert_eq!(body, format!("\n{}\n", share[9]));
     assert!(!team.contains("private text"));
+    assert_eq!(doc["search"]["source"], path);
+    let query = ["memory", "search", "CAFÉ", "--scope", "project"];
+    assert_eq!(s.call(&query, 0)["items"], serde_json::json!([]));
+    assert_eq!(
+        s.call(&["memory", "search", "Café", "--include-candidates"], 0)["items"],
+        serde_json::json!([])
+    );
+    s.apply(&["node", "attach", "--source", path]);
+    let registry = s.dir.path().join("data/registry.sqlite");
+    let initial_registry = fs::read(&registry).unwrap();
+    readiness("ready_to_query", Some(1));
+    let hits = s.call(&query, 0);
+    let context = |mode| {
+        [
+            "context",
+            mode,
+            "--goal",
+            "Test UTC",
+            "--project-memory",
+            "CAFÉ",
+            "--no-auto",
+        ]
+    };
+    let built = s.call(&context("build"), 0);
+    let selection = &built["capability_selection"];
+    assert_eq!(selection["builtin_skill"]["state"], "disabled");
+    let memory = &selection["project_memory"];
+    assert_eq!(memory["state"], "explicit");
+    assert_eq!(memory["items"], hits["items"]);
+    assert_eq!(memory["selected"], 1);
+    assert_eq!(memory["bytes"], hits["items"][0].to_string().len());
+    assert_eq!(built["bundle"]["fragments"], serde_json::json!([]));
+    let mut expected = memory.clone();
+    expected.as_object_mut().unwrap().remove("items");
+    let explained = s.call(&context("explain"), 0);
+    assert_eq!(
+        explained["capability_selection"]["project_memory"],
+        expected
+    );
+    assert!(!explained.to_string().contains(share[9]));
+    assert!(!explained.to_string().contains(path));
+    let mut small = context("build").to_vec();
+    small.extend(["--budget", "1"]);
+    let limited = s.call(&small, 0);
+    let memory = &limited["capability_selection"]["project_memory"];
+    assert_eq!(memory["budget_deferred"], 1);
+    assert_eq!(memory["bytes"], 0);
+    assert_eq!(memory["items"], serde_json::json!([]));
+    let ordinary = s.call(&["context", "build", "--goal", "UTC"], 0);
+    assert_eq!(
+        ordinary["capability_selection"]["project_memory"]["state"],
+        "not_requested"
+    );
+    assert!(!ordinary.to_string().contains(path));
+    assert_eq!(
+        s.call(&["context", "build", "--goal", "UTC", "--path", path], 2)["code"],
+        "invalid_path"
+    );
+    let page = s.call(&["context", "page", "--goal", "UTC", "--path", path], 0);
+    assert_eq!(page["source_class"], "shared_candidate");
+    assert_eq!(page["text"], team);
+    assert_eq!(hits["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        hits["items"][0],
+        serde_json::json!({
+            "path":path,"id":doc["id"],"title":share[5],"summary":share[9],
+            "status":"candidate","revision":doc["revision"]
+        })
+    );
+    assert_eq!(hits["skipped"], 0);
+    assert_eq!(fs::read(&registry).unwrap(), initial_registry);
+    assert_eq!(fs::read_to_string(s.project.join(path)).unwrap(), team);
+    assert!(!s.dir.path().join("cache").exists());
+
+    let other = s.dir.path().join("other");
+    fs::create_dir(&other).unwrap();
+    let external = s.dir.path().join("external");
+    fs::create_dir(&external).unwrap();
+    s.apply_at(&external, &["node", "attach", "--external"]);
+    assert_eq!(s.at(&external, &query, 4)["code"], "not_granted");
+    assert_eq!(
+        s.at(&external, &context("build"), 0)["capability_selection"]["project_memory"]["reason"],
+        "external_mount"
+    );
+    s.apply_at(&other, &["node", "init"]);
+    fs::create_dir_all(other.join(path).parent().unwrap()).unwrap();
+    fs::write(other.join(path), &team).unwrap();
+    s.apply_at(&other, &["node", "attach", "--source", path]);
+    let other_hits = s.at(&other, &query, 0);
+    assert_eq!(other_hits["items"], serde_json::json!([]));
+    assert_eq!(other_hits["skipped"], 1);
+    let wrong_node = s.at(&other, &context("build"), 0);
+    let memory = &wrong_node["capability_selection"]["project_memory"];
+    assert_eq!(memory["skipped"], 1);
+    assert_eq!(memory["items"], serde_json::json!([]));
+    fs::copy(
+        s.project.join(".acf/node.toml"),
+        other.join(".acf/node.toml"),
+    )
+    .unwrap();
+    assert_eq!(s.at(&other, &query, 3)["code"], "mount_conflict");
+    assert_eq!(
+        s.at(&other, &context("explain"), 3)["code"],
+        "mount_conflict"
+    );
+
     let clone = s.dir.path().join("clone");
     fs::create_dir_all(clone.join(".acf")).unwrap();
     fs::copy(
@@ -5265,6 +5467,138 @@ fn private_state_is_mount_local_and_shared_markdown_is_portable() {
         s.call(&["status"], 0)["mount"]["scope"]["mount_id"],
         s.at(&clone, &["status"], 0)["mount"]["scope"]["mount_id"]
     );
+    fs::create_dir_all(clone.join(path).parent().unwrap()).unwrap();
+    fs::write(clone.join(path), &team).unwrap();
+    assert_eq!(s.at(&clone, &query, 0)["items"], serde_json::json!([]));
+    s.apply_at(&clone, &["node", "attach", "--source", path]);
+    assert_eq!(s.at(&clone, &query, 0), hits);
+    assert!(!clone.join(".acf/local").exists());
+    let clone_status = s.at(&clone, &["status"], 0);
+    let scope = &clone_status["mount"]["scope"];
+    let node = scope["node_id"].as_str().unwrap();
+    let mount = scope["mount_id"].as_str().unwrap();
+    assert!(
+        !s.dir
+            .path()
+            .join(format!("data/nodes/{node}/mounts/{mount}/state.sqlite"))
+            .exists()
+    );
+
+    let route =
+        format!("schema_version = 1\n[[route]]\ngoal_contains = 'UTC'\nsource = '{path}'\n");
+    s.file(".acf/routes.toml", &route);
+    s.apply(&[
+        "node",
+        "attach",
+        "--source",
+        path,
+        "--source",
+        ".acf/routes.toml",
+    ]);
+    let routed = s.call(&["context", "build", "--goal", "UTC"], 0);
+    assert_eq!(routed["routes"], serde_json::json!({}));
+    assert!(!routed.to_string().contains(path));
+    s.file(".acf/routes.toml", &(route + "required = true\n"));
+    assert_eq!(
+        s.call(&["context", "explain", "--goal", "UTC"], 1)["code"],
+        "invalid_routes"
+    );
+    s.apply(&["node", "attach"]);
+    assert_eq!(s.call(&query, 0)["items"], serde_json::json!([]));
+    assert_eq!(
+        s.call(&["context", "page", "--goal", "UTC", "--path", path], 4)["code"],
+        "not_granted"
+    );
+    let revoked = s.call(&context("build"), 0);
+    readiness("no_exact_grants", Some(0));
+    assert_eq!(
+        revoked["capability_selection"]["project_memory"]["reason"],
+        "no_exact_grants"
+    );
+    assert!(!revoked.to_string().contains(path));
+    assert_eq!(s.at(&clone, &query, 0), hits);
+    s.apply(&["node", "detach"]);
+    assert_eq!(s.call(&query, 1)["code"], "not_attached");
+    assert_eq!(fs::read_to_string(s.project.join(path)).unwrap(), team);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn project_search_skips_invalid_and_unsafe_notes_and_bounds_results() {
+    let s = Sandbox::new();
+    s.apply(&["node", "init"]);
+    s.apply(&["node", "attach"]);
+    let shared = s.apply(&[
+        "memory",
+        "share-new",
+        "--kind",
+        "fact",
+        "--title",
+        "Search fixture",
+        "--keywords",
+        "SearchFixture",
+        "--body",
+        "Searchable body.",
+        "--language",
+        "en",
+    ]);
+    let original = shared["path"].as_str().unwrap();
+    let text = fs::read_to_string(s.project.join(original)).unwrap();
+    let query = ["memory", "search", "searchable", "--scope", "project"];
+    let folder = ".acf/knowledge/facts";
+    let duplicate = format!("{folder}/duplicate.md");
+    let unsafe_link = format!("{folder}/link.md");
+    let hard_link = format!("{folder}/hard.md");
+    let oversized = format!("{folder}/oversized.md");
+    let invalid = format!("{folder}/invalid.md");
+    let ignored = format!("{folder}/ungranted.md");
+    s.file(&duplicate, &text.replace("Searchable", "Different"));
+    s.file(&ignored, &text);
+    s.file(
+        &invalid,
+        &text.replace("schema_version: 1", "schema_version: 2"),
+    );
+    let mut attach = vec!["node", "attach", "--source", original];
+    for path in [&duplicate, &unsafe_link, &hard_link, &oversized, &invalid] {
+        attach.extend(["--source", path]);
+    }
+    for path in [&unsafe_link, &hard_link, &oversized] {
+        s.file(path, &text);
+    }
+    s.apply(&attach);
+    s.file(&oversized, &"x".repeat(129 * 1024));
+    let outside = s.dir.path().join("outside.md");
+    fs::write(&outside, &text).unwrap();
+    for path in [&unsafe_link, &hard_link] {
+        fs::remove_file(s.project.join(path)).unwrap();
+    }
+    std::os::unix::fs::symlink(&outside, s.project.join(&unsafe_link)).unwrap();
+    fs::hard_link(&outside, s.project.join(&hard_link)).unwrap();
+    let result = s.call(&query, 0);
+    assert_eq!(result["skipped"], 6);
+    assert_eq!(result["items"], serde_json::json!([]));
+    assert_eq!(result["truncated"], false);
+    assert_eq!(fs::read_to_string(&outside).unwrap(), text);
+
+    let original_id = shared["id"].as_str().unwrap();
+    let paths: Vec<_> = (0..17).map(|i| format!("{folder}/result-{i}.md")).collect();
+    let mut attach = vec!["node", "attach"];
+    for (i, path) in paths.iter().enumerate() {
+        s.file(
+            path,
+            &text.replace(
+                original_id,
+                &uuid::Uuid::from_u128(100 + i as u128).to_string(),
+            ),
+        );
+        attach.extend(["--source", path]);
+    }
+    s.apply(&attach);
+    let result = s.call(&query, 0);
+    assert_eq!(result["items"].as_array().unwrap().len(), 16);
+    assert_eq!(result["truncated"], true);
+    assert_eq!(result["skipped"], 0);
+    assert!(!s.dir.path().join("cache").exists());
 }
 #[test]
 fn routing_is_evidence_not_authority() {

@@ -4,7 +4,9 @@ mod managed;
 mod notices;
 mod update;
 use acf_core::{Result, err, filename};
-use acf_runtime::{App, InitOptions, Migration, ObservedRun, Roots, UserResources};
+use acf_runtime::{
+    App, ContextOptions, InitOptions, Migration, ObservedRun, Roots, SkillSelection, UserResources,
+};
 use chrono::{NaiveDate, Utc};
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
@@ -16,6 +18,8 @@ use std::{
 use uuid::Uuid;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const SKILLS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/skills.rs"));
+const DEVELOPMENT_SKILL: &str = "skill/human-efficient-development";
+const DEVELOPMENT_KEYWORDS: &[&str] = &["build", "cargo", "refactor", "regression", "test"];
 const RESOURCES: &[(&str, &str)] = &[
     (
         "pi-receipts",
@@ -323,6 +327,12 @@ enum Node {
 }
 #[derive(Args)]
 struct Query {
+    /// Search exact-granted shared candidates for TERM; include metadata, not file bodies.
+    #[arg(long, value_name = "TERM")]
+    project_memory: Option<String>,
+    /// Disable automatic built-in skill selection for this call; explicit options still apply.
+    #[arg(long)]
+    no_auto: bool,
     /// Include an explicitly selected verified, current memory quotation.
     #[arg(long)]
     memory: Option<Uuid>,
@@ -460,11 +470,21 @@ struct Note {
     #[arg(long)]
     body: String,
 }
+#[derive(Clone, ValueEnum)]
+enum MemorySearchScope {
+    /// Search private records in the current mount.
+    Private,
+    /// Search explicitly granted shared candidates in the current project.
+    Project,
+}
 #[derive(Subcommand)]
 enum Memory {
-    /// Find current private knowledge matching a word or phrase.
+    /// Find knowledge matching a word or phrase within one scope.
     Search {
         term: String,
+        #[arg(long, value_enum, default_value = "private")]
+        scope: MemorySearchScope,
+        /// Include candidates in private search; project search always includes them.
         #[arg(long)]
         include_candidates: bool,
     },
@@ -698,6 +718,29 @@ fn confirm(yes: bool) -> Result<()> {
         Err(err("approval_required", "Local persistence requires --yes"))
     }
 }
+fn select_context_skill(goal: &str, disabled: bool) -> SkillSelection {
+    if disabled {
+        return SkillSelection::Disabled;
+    }
+    let words = goal.split(|c: char| !c.is_alphanumeric());
+    let Some(trigger) = DEVELOPMENT_KEYWORDS
+        .iter()
+        .copied()
+        .find(|keyword| words.clone().any(|word| word.eq_ignore_ascii_case(keyword)))
+    else {
+        return SkillSelection::NoMatch;
+    };
+    let (_, content) = SKILLS
+        .iter()
+        .find(|(name, _)| *name == DEVELOPMENT_SKILL)
+        .expect("compiled development skill");
+    SkillSelection::Matched {
+        resource: DEVELOPMENT_SKILL,
+        trigger,
+        content,
+    }
+}
+
 fn capabilities() -> Value {
     let names = [
         ("version", "none"),
@@ -833,7 +876,7 @@ fn capabilities() -> Value {
         "backup create",
         "backup restore",
     ];
-    json!({"platform":std::env::consts::OS,"commands":names.iter().map(|(name,w)|json!({"name":name,"writeScope":w,"readOnly":*w=="none","requiresNetwork":matches!(*name,"update --check" | "update --from" | "update --online" | "update --from --migrate-data" | "update --online --migrate-data" | "update --from --install-root")})).collect::<Vec<_>>(),"previewApply":preview_apply,"retrieval":"bounded-direct","storage":"sqlite-delete-journal","host":"explicit-cli-tool-call","injectionReceipts":false,"network":true,"networkByDefault":false,"startupNotices":"separate-user-opt-in","executesProjectCode":false,"resources":SKILLS.iter().chain(RESOURCES).map(|r|r.0).collect::<Vec<_>>()})
+    json!({"platform":std::env::consts::OS,"commands":names.iter().map(|(name,w)|json!({"name":name,"writeScope":w,"readOnly":*w=="none","requiresNetwork":matches!(*name,"update --check" | "update --from" | "update --online" | "update --from --migrate-data" | "update --online --migrate-data" | "update --from --install-root")})).collect::<Vec<_>>(),"previewApply":preview_apply,"retrieval":"bounded-direct","memorySearchScopes":["private","project"],"contextSelection":{"commands":["context build","context explain"],"disableFlag":"--no-auto","builtinSkill":{"resource":DEVELOPMENT_SKILL,"match":"case-insensitive whole goal words","keywords":DEVELOPMENT_KEYWORDS},"projectMemory":{"flag":"--project-memory","automatic":false,"scope":"declared-exact-grants"}},"storage":"sqlite-delete-journal","host":"explicit-cli-tool-call","injectionReceipts":false,"network":true,"networkByDefault":false,"startupNotices":"separate-user-opt-in","executesProjectCode":false,"resources":SKILLS.iter().chain(RESOURCES).map(|r|r.0).collect::<Vec<_>>()})
 }
 fn switch_instructions(
     app: &App,
@@ -1128,8 +1171,12 @@ fn dispatch(cli: Cli) -> Result<Value> {
         }
         Command::Memory(Memory::Search {
             term,
+            scope,
             include_candidates,
-        }) => a.search(&term, include_candidates),
+        }) => match scope {
+            MemorySearchScope::Private => a.search(&term, include_candidates),
+            MemorySearchScope::Project => a.search_project(&term),
+        },
         Command::Memory(Memory::VerifyQuote {
             id,
             expected,
@@ -1159,7 +1206,18 @@ fn dispatch(cli: Cli) -> Result<Value> {
                     cursor,
                 } => return a.context_page(&goal, path, budget, cursor.as_deref()),
             };
-            a.context(&q.goal, &q.focus, q.budget, explain, q.task, q.memory)
+            a.context(
+                &q.goal,
+                &q.focus,
+                q.budget,
+                ContextOptions {
+                    explain,
+                    task: q.task,
+                    memory: q.memory,
+                    project_memory: q.project_memory.as_deref(),
+                    skill: select_context_skill(&q.goal, q.no_auto),
+                },
+            )
         }
         Command::Task(Task::Resolve {
             expect_host_binding,

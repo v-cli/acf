@@ -1,24 +1,29 @@
-//! Body-only updates for the shared candidate format emitted by share-new.
+//! Shared candidate format emitted by share-new and its body-only updates.
+#[cfg(any(windows, test))]
+use crate::markdown;
+use crate::text;
 #[cfg(windows)]
 use crate::{App, project, time};
-use crate::{markdown, text};
 use acf_core::{Result, err};
 use chrono::DateTime;
 #[cfg(windows)]
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-struct Candidate<'a> {
-    id: Uuid,
-    revision: u64,
-    title: String,
+pub(crate) struct Candidate<'a> {
+    pub(crate) id: Uuid,
+    pub(crate) revision: u64,
+    pub(crate) title: String,
+    pub(crate) summary: Option<String>,
+    #[cfg(any(windows, test))]
     header: &'a str,
+    #[cfg(any(windows, test))]
     eol: &'static str,
-    body: &'a str,
+    pub(crate) body: &'a str,
 }
 
 impl<'a> Candidate<'a> {
-    fn parse(raw: &'a str, folder: &str, node: Uuid) -> Result<Self> {
+    pub(crate) fn parse(raw: &'a str, folder: &str, node: Uuid) -> Result<Self> {
         let unsupported = || {
             err(
                 "unsupported_note",
@@ -45,12 +50,16 @@ impl<'a> Candidate<'a> {
             return Err(unsupported());
         }
         // Older notes did not carry a summary. Both shapes are supported.
-        if let Some(line) = fields.get(8).filter(|line| line.starts_with("summary: ")) {
-            quoted(line, "summary: ")
+        let summary = if let Some(line) = fields.get(8).filter(|line| line.starts_with("summary: "))
+        {
+            let summary = quoted(line, "summary: ")
                 .filter(|s| !s.contains(['\r', '\n']) && text(s, 804).is_ok())
                 .ok_or_else(unsupported)?;
             fields.remove(8);
-        }
+            Some(summary)
+        } else {
+            None
+        };
         let [
             "schema: acf.memory",
             "schema_version: 1",
@@ -107,12 +116,16 @@ impl<'a> Candidate<'a> {
             id,
             revision,
             title,
+            summary,
+            #[cfg(any(windows, test))]
             header,
+            #[cfg(any(windows, test))]
             eol,
             body,
         })
     }
 
+    #[cfg(any(windows, test))]
     fn next_revision(&self, expected: u64) -> Result<u64> {
         if self.revision != expected {
             return Err(err(
@@ -125,6 +138,7 @@ impl<'a> Candidate<'a> {
             .ok_or_else(|| err("invalid_input", "Revision overflow"))
     }
 
+    #[cfg(any(windows, test))]
     fn render(&self, revision: u64, at: &str, body: &str) -> String {
         let eol = self.eol;
         let updated = format!("updated_at: {}", serde_json::json!(at));

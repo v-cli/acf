@@ -44,7 +44,19 @@ acf init --yes | jq -e '.data.applied and .data.instructions.state == "installed
 acf status --runtime | jq -e '.data.mount.state == "active" and .data.host_events == "unknown" and .data.local_overview.state == "missing"' >/dev/null
 acf task resolve | jq -e '.data.state == "empty"' >/dev/null
 apply node attach --source Cargo.toml --source README.md --source docs/ --source .docs/ --rule AGENTS.md
-acf context build --goal build | jq -e '.data.bundle.fragments | any(.source.path == "Cargo.toml")' >/dev/null
+acf context build --goal build --budget 32768 | jq -e '.data | (.bundle.fragments | any(.source.path == "Cargo.toml")) and (.capability_selection.builtin_skill | .state == "automatic" and (.content | contains("# Human-efficient development")))' >/dev/null
+acf context explain --goal build --budget 32768 | jq -e '.data.capability_selection.builtin_skill | .state == "automatic" and (has("content") | not)' >/dev/null
+acf context build --goal build --no-auto | jq -e '.data.capability_selection.builtin_skill.state == "disabled"' >/dev/null
+share=(memory share-new --kind decision --title 'Test timezone' --keywords SmokeZone --body 'Use UTC for all example timestamps.' --language en)
+token=$(acf "${share[@]}" | jq -er '.data.preview_token')
+note=$(acf "${share[@]}" --apply "$token" --yes | jq -er '.data.search.source')
+context=(context build --goal build --no-auto --project-memory UTC)
+acf "${context[@]}" | jq -e '.data.capability_selection.project_memory.reason == "no_exact_grants"' >/dev/null
+apply node attach --source Cargo.toml --source README.md --source docs/ --source .docs/ --rule AGENTS.md --source "$note"
+acf "${context[@]}" | jq -e --arg note "$note" '.data.capability_selection.project_memory | .state == "explicit" and (.items | length == 1 and .[0].path == $note and .[0].status == "candidate")' >/dev/null
+apply node attach --source Cargo.toml --source README.md --source docs/ --source .docs/ --rule AGENTS.md
+acf "${context[@]}" | jq -e '.data.capability_selection.project_memory.reason == "no_exact_grants"' >/dev/null
+test -f "$note"
 id=$(acf task checkpoint --yes --goal 'check manifest' --source Cargo.toml --next 'review installed artifact' | jq -er '.data.task_id')
 acf task resolve | jq -e --arg id "$id" '.data.state == "available" and .data.record.task_id == $id' >/dev/null
 acf index refresh --yes >/dev/null

@@ -4,6 +4,8 @@ compile_error!("ACF supports Linux and Windows");
 mod backup;
 mod candidate;
 mod context_page;
+mod context_selection;
+pub use context_selection::{ContextOptions, SkillSelection};
 mod export;
 #[cfg(target_os = "linux")]
 mod grant_epoch;
@@ -24,7 +26,7 @@ mod overview_view;
 mod project;
 mod recovery;
 mod routes;
-#[cfg(any(windows, test))]
+mod shared_search;
 mod shared_update;
 #[cfg(target_os = "linux")]
 mod snapshot_review;
@@ -508,20 +510,46 @@ impl App {
         if focus.iter().any(|f| !project::is_granted(&m.grants, f)) {
             return Err(err("not_granted", "Target not in source grants"));
         }
+        if ((!focused_only || m.external)
+            && focus.iter().any(|f| shared_search::is_knowledge_path(f)))
+            || m.grants
+                .iter()
+                .any(|g| g.required && shared_search::is_knowledge_path(&g.path))
+        {
+            return Err(err(
+                "invalid_path",
+                "Shared knowledge is data, not a bundle source or required rule; use --project-memory or an explicit page read on a declared mount",
+            ));
+        }
         let mut ins = vec![];
         let mut missing = vec![];
         let mut cargo_name = None;
-        let (routed, route_source) = if m.grants.iter().any(|g| g.path == routes::PATH) {
+        let (mut routed, route_source) = if m.grants.iter().any(|g| g.path == routes::PATH) {
             let (raw, source) = self.p.source(routes::PATH)?;
             (routes::select(&raw, goal, &m.grants)?, Some(source))
         } else {
             (Default::default(), None)
         };
+        // Even an approved route cannot make shared candidate data a context rule.
+        if routed
+            .iter()
+            .any(|(path, required)| *required && shared_search::is_knowledge_path(path))
+        {
+            return Err(err(
+                "invalid_routes",
+                "A shared candidate cannot be a required route",
+            ));
+        }
+        routed.retain(|path, _| !shared_search::is_knowledge_path(path));
         // Directory grants authorize explicitly named files, not enumeration.
         let mut selected: std::collections::BTreeMap<_, _> = m
             .grants
             .iter()
-            .filter(|g| !project::directory_grant(&g.path) && g.path != routes::PATH)
+            .filter(|g| {
+                !project::directory_grant(&g.path)
+                    && g.path != routes::PATH
+                    && !shared_search::is_knowledge_path(&g.path)
+            })
             .map(|g| (g.path.clone(), g.clone()))
             .collect();
         for path in focus
@@ -574,10 +602,17 @@ impl App {
         goal: &str,
         focus: &[String],
         budget: usize,
-        explain: bool,
-        task: Option<Uuid>,
-        memory: Option<Uuid>,
+        options: ContextOptions<'_>,
     ) -> Result<Value> {
+        let ContextOptions {
+            explain,
+            task,
+            memory,
+            ..
+        } = options;
+        if let Some(term) = options.project_memory {
+            text(term, 256)?;
+        }
         let (_lock, m) = self.active(false)?;
         let context_page::Inputs {
             ins,
@@ -638,14 +673,16 @@ impl App {
         let available = budget
             .checked_sub(task_bytes + memory_bytes)
             .ok_or_else(|| err("budget_blocked", "Requested task exceeds budget"))?;
-        let mut bundle = val(plan(ins, goal, &targets, available)?)?;
+        let plan = plan(ins, goal, &targets, available)?;
+        let capabilities = self.context_selection(&m, available - plan.bytes_used, options)?;
+        let mut bundle = val(plan)?;
         if explain {
             for f in bundle["fragments"].as_array_mut().unwrap() {
                 f.as_object_mut().unwrap().remove("text");
             }
         }
         Ok(
-            json!({"scope":m.scope,"goal":goal,"bundle":bundle,"routes":routed,"route_source":route_source,"task":if explain{None}else{task_state},"task_bytes":task_bytes,"memory":if explain{None}else{recalled},"memory_bytes":memory_bytes,"unavailable":missing,"mode":if explain{"explanation"}else{"returned"},"host_injection":"unknown"}),
+            json!({"scope":m.scope,"goal":goal,"bundle":bundle,"routes":routed,"route_source":route_source,"task":if explain{None}else{task_state},"task_bytes":task_bytes,"memory":if explain{None}else{recalled},"memory_bytes":memory_bytes,"unavailable":missing,"mode":if explain{"explanation"}else{"returned"},"host_injection":"unknown","capability_selection":capabilities}),
         )
     }
     fn state(&self, s: &Scope, write: bool) -> Result<Connection> {
@@ -876,6 +913,12 @@ impl App {
         ));
         let md = format!("{header}\n{body}\n");
         self.p.publish("knowledge", folder, &name, &md)?;
-        Ok(json!({"applied":true,"id":id,"path":path,"revision":1}))
+        Ok(
+            json!({"applied":true,"id":id,"path":path,"revision":1,"search":{
+                "scope":"project",
+                "source":path,
+                "guidance":"Project search requires an exact source grant. Check status and retain all existing sources and rules in any node attach preview."
+            }}),
+        )
     }
 }
