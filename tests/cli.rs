@@ -3707,7 +3707,7 @@ fn quick_init_help_preview_and_defaults() {
     );
     let instructions = s.call(&["instructions", "status"], 0);
     assert_eq!(instructions["state"], "installed");
-    assert_eq!(instructions["block_version"], "v9");
+    assert_eq!(instructions["block_version"], "v10");
     assert_eq!(instructions["policy"], "read-only");
     assert_eq!(s.call(&["status"], 0)["mount"], applied["mount"]);
     assert_eq!(s.call(&["init", "--yes"], 3)["code"], "mount_conflict");
@@ -4169,7 +4169,7 @@ fn instructions_preview_scope_and_lifecycle() {
         block
             .starts_with("---\ntitle: \"ACF project instructions\"\nkind: instructions\nsummary: ")
     );
-    assert!(block.contains("\n---\n<!-- acf:instructions v9 created -->\n"));
+    assert!(block.contains("\n---\n<!-- acf:instructions v10 created -->\n"));
     assert_eq!(preview["details"]["after"], block);
     for rule in [
         "### New Markdown filenames",
@@ -4194,7 +4194,7 @@ fn instructions_preview_scope_and_lifecycle() {
         "as the baseline, not the complete metadata",
         "Reuse the project's existing keys, value types, and status vocabulary",
         "kind: development-plan",
-        "status: in-progress",
+        "\n  status: in-progress (3/9)\n",
         "in_progress:",
         "next_priority:",
         "replace `kind` rather than adding a duplicate key",
@@ -4220,7 +4220,7 @@ fn instructions_preview_scope_and_lifecycle() {
         assert!(block.contains(rule), "missing endnote rule: {rule}");
     }
     assert_eq!(status()["policy"], "read-only");
-    assert_eq!(status()["block_version"], "v9");
+    assert_eq!(status()["block_version"], "v10");
     let skill = s.call(&["resource", "skill"], 0);
     let skill = skill["content"].as_str().unwrap();
     assert!(skill.contains("`docs/` or `.docs/`"));
@@ -4231,6 +4231,15 @@ fn instructions_preview_scope_and_lifecycle() {
     assert!(skill.contains("`next_priority`"));
     assert!(skill.contains("## ACF change endnotes"));
     for source in [block.as_str(), skill] {
+        for rule in [
+            "`status: in-progress (3/9)`",
+            "when completion or scope changes",
+            "either count is unknown",
+            "`status: in-progress` without a suffix",
+            "Other statuses do not take this suffix",
+        ] {
+            assert!(source.contains(rule), "missing progress rule: {rule}");
+        }
         let (_, structure) = source
             .split_once("## Markdown structure and links")
             .unwrap();
@@ -4287,7 +4296,7 @@ fn off_keeps_a_file_created_by_on_and_does_not_create_a_missing_file() {
     assert!(
         fs::read_to_string(&path)
             .unwrap()
-            .starts_with("<!-- acf:instructions v9 existing -->")
+            .starts_with("<!-- acf:instructions v10 existing -->")
     );
     assert_eq!(s.call(&["off", "--yes"], 0)["change"], "edit");
     assert!(fs::read(&path).unwrap().is_empty());
@@ -4412,6 +4421,16 @@ fn legacy_instructions_can_be_removed_or_upgraded_without_changing_scope() {
                 .replace("\r\n", "\n")
         ),
     );
+    let v9 = format!(
+        "<!-- acf:instructions v9 created private -->\n{}<!-- /acf:instructions -->\n",
+        concat!(
+            include_str!("../crates/acf-runtime/src/instructions-task-documents.md"),
+            include_str!("../crates/acf-runtime/src/instructions-document-metadata.md"),
+            include_str!("../crates/acf-runtime/src/instructions-document-structure.md"),
+            include_str!("../crates/acf-runtime/src/instructions-endnotes.md"),
+        )
+        .replace("{{scope}}", "Save substantive progress as private checkpoints and deduplicated private candidates. Shared notes require separate authorization.")
+    );
     for (version, policy, legacy) in [
         (
             "v1",
@@ -4429,6 +4448,7 @@ fn legacy_instructions_can_be_removed_or_upgraded_without_changing_scope() {
         ("v6", "private", v6.as_str()),
         ("v7", "private", v7.as_str()),
         ("v8", "private", v8.as_str()),
+        ("v9", "private", v9.as_str()),
     ] {
         let s = Sandbox::new();
         let legacy = legacy.replace("\r\n", "\n");
@@ -4449,9 +4469,10 @@ fn legacy_instructions_can_be_removed_or_upgraded_without_changing_scope() {
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
         let token = preview["preview_token"].as_str().unwrap();
         s.call(&["on", "--apply", token, "--yes"], 0);
-        assert_eq!(status()["block_version"], "v9");
+        assert_eq!(status()["block_version"], "v10");
         assert_eq!(status()["policy"], policy);
         let upgraded = fs::read_to_string(&path).unwrap();
+        assert!(upgraded.contains("\r\n  status: in-progress (3/9)\r\n"));
         assert!(upgraded.contains("### New Markdown filenames"));
         assert!(upgraded.contains("00-<PascalCaseKeywords>.md"));
         assert!(!upgraded.contains("use the same filename format as `.acf/knowledge/`"));
@@ -4464,7 +4485,7 @@ fn legacy_instructions_can_be_removed_or_upgraded_without_changing_scope() {
         assert_eq!(fs::read_to_string(path).unwrap(), user_rules);
     }
 
-    for (version, legacy) in [("v6", v6), ("v7", v7), ("v8", v8)] {
+    for (version, legacy) in [("v6", v6), ("v7", v7), ("v8", v8), ("v9", v9)] {
         let s = Sandbox::new();
         let customized = legacy.replace("Plans, passing tests", "Our plans, passing tests");
         s.file("AGENTS.md", &customized);

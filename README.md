@@ -448,9 +448,9 @@ If the file changes after the preview, ACF will not silently overwrite it. The l
 
 By default a new install authorizes **no persistence**. Choose a standing instruction explicitly with `acf on --policy private` (checkpoints and private candidates) or `--policy shared` (also reviewed, evidence-backed project candidate notes). Use the same `--policy` when applying a token. Repeat installation without a policy to retain the current choice; pass `--policy read-only` to withdraw standing write authorization. These are agent instructions, not access controls. Project approvals, explicit user restrictions and runtime checks still apply. Detailed procedures are bundled in `acf resource skill --json`.
 
-ACF creates `AGENTS.md` if absent, or uses the existing case spelling (for example `agents.md`; not all hosts recognize it). Ambiguous filenames are rejected. It inserts a versioned block before the body, after any UTF-8 BOM and YAML front matter, without reformatting other bytes. You can edit the text between the markers directly. Status reports a valid edited v4–v9 block as `customized`, and running `acf on` again preserves your edits. To change the policy or remove a customized block, edit the file directly; ACF will not overwrite or delete your text. Malformed markers and edited legacy blocks require manual review (`modified`). `acf off` never deletes `AGENTS.md`. It removes only the intact ACF block and any unchanged ACF-generated front matter, preserving all other bytes. If nothing remains, the file is kept empty; if it was already absent, it stays absent. Only bounded (128 KiB), single-link regular UTF-8 text files are supported. Edits to existing files are in place, not crash-atomic; Linux locks are advisory. Avoid simultaneous edits during apply.
+ACF creates `AGENTS.md` if absent, or uses the existing case spelling (for example `agents.md`; not all hosts recognize it). Ambiguous filenames are rejected. It inserts a versioned block before the body, after any UTF-8 BOM and YAML front matter, without reformatting other bytes. You can edit the text between the markers directly. Status reports a valid edited v4–v10 block as `customized`, and running `acf on` again preserves your edits. To change the policy or remove a customized block, edit the file directly; ACF will not overwrite or delete your text. Malformed markers and edited legacy blocks require manual review (`modified`). `acf off` never deletes `AGENTS.md`. It removes only the intact ACF block and any unchanged ACF-generated front matter, preserving all other bytes. If nothing remains, the file is kept empty; if it was already absent, it stays absent. Only bounded (128 KiB), single-link regular UTF-8 text files are supported. Edits to existing files are in place, not crash-atomic; Linux locks are advisory. Avoid simultaneous edits during apply.
 
-Installing the binary alone does not change project behavior. The host must load `AGENTS.md` for the agent to see the naming, metadata, document structure and endnote rules. Preview and apply `acf on` again to upgrade an intact v1–v8 block to v9 while retaining its persistence policy. If the block is customized, update the rule manually to preserve your edits. New `AGENTS.md` files start with YAML front matter; existing front matter is preserved. The v9 marker omits the digest and the default `read-only` label; approval for persisting records is separate from editing the file. `acf instructions status --json` reports `block_version`.
+Installing the binary alone does not change project behavior. The host must load `AGENTS.md` for the agent to see the naming, metadata, document structure and endnote rules. Preview and apply `acf on` again to upgrade an intact v1–v9 block to v10 while retaining its persistence policy. If the block is customized, update the rule manually to preserve your edits. New `AGENTS.md` files start with YAML front matter; existing front matter is preserved. The v10 marker omits the digest and the default `read-only` label; approval for persisting records is separate from editing the file. `acf instructions status --json` reports `block_version`.
 
 The endnote rule, introduced in v6, asks the agent to add a separate endnote section to **every task's final reply**, including read-only tasks. It covers only this task's actual changes under `.acf/` or to files covered by the active source grants (individually granted files, granted directories, and eligible files within them). Use a link to each changed path where the host supports it, otherwise use a code-formatted path. A reply with changes might end like this:
 
@@ -464,7 +464,7 @@ If nothing in scope changed, say so explicitly. If grant status is unavailable a
 
 ### Name new project documents
 
-The v9 instructions put each new main task under `docs/` or `.docs/` in its own folder, with one `00-` main document and optional `01-`, `02-`, … subtask documents:
+The instructions put each new main task under `docs/` or `.docs/` in its own folder, with one `00-` main document and optional `01-`, `02-`, … subtask documents:
 
 ```text
 docs/
@@ -490,13 +490,13 @@ The four fields from `acf doc name` are a starting point, not a fixed schema for
 
 ```yaml
 kind: development-plan
-status: in-progress
+status: in-progress (3/9)
 in_progress:
   - "Implement document metadata guidance."
 next_priority: "Verify the upgrade preserves customized instructions."
 ```
 
-Replace the starter `kind` rather than duplicating it. Add only known, useful values; update progress metadata when the work changes, while keeping `created_at` and unrelated metadata intact. Reports and decisions can use different fields. This does not change `acf doc name --json` or the schemas of ACF-managed records.
+Replace the starter `kind` rather than duplicating it. For ordinary project documents marked `in-progress`, `3/9` means 3 of the 9 planned work items are complete. Update both counts when completion or scope changes. If either count is unknown, keep `status: in-progress` without a suffix. Other statuses do not use the suffix. Keep `created_at` and unrelated metadata intact. Reports and decisions can use different fields. This does not change `acf doc name --json` or the schemas of ACF-managed records.
 
 ### Markdown structure and links
 

@@ -40,7 +40,7 @@ const V8: (&str, &str) = (
         include_str!("instructions-endnotes.md"),
     ),
 );
-const CURRENT: (&str, &str) = (
+const V9: (&str, &str) = (
     "v9",
     concat!(
         include_str!("instructions-task-documents.md"),
@@ -49,7 +49,16 @@ const CURRENT: (&str, &str) = (
         include_str!("instructions-endnotes.md"),
     ),
 );
-const VERSIONS: [(&str, &str); 9] = [
+const CURRENT: (&str, &str) = (
+    "v10",
+    concat!(
+        include_str!("instructions-task-documents.md"),
+        include_str!("instructions-document-metadata-v10.md"),
+        include_str!("instructions-document-structure.md"),
+        include_str!("instructions-endnotes.md"),
+    ),
+);
+const VERSIONS: [(&str, &str); 10] = [
     ("v1", include_str!("instructions-v1.md")),
     ("v2", include_str!("instructions-v2.md")),
     ("v3", include_str!("instructions-v3.md")),
@@ -68,11 +77,12 @@ const VERSIONS: [(&str, &str); 9] = [
         ),
     ),
     V8,
+    V9,
     CURRENT,
 ];
 
 fn editable(version: &str) -> bool {
-    matches!(version, "v4" | "v5" | "v6" | "v7" | "v8" | "v9")
+    matches!(version, "v4" | "v5" | "v6" | "v7" | "v8" | "v9" | "v10")
 }
 
 fn file_metadata() -> String {
